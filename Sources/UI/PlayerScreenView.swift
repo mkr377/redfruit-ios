@@ -20,7 +20,7 @@ struct PlayerScreenView: View {
     @State private var feedSession: [Int: String] = [:]
     @State private var feedCellId: [Int: String] = [:]
     @State private var feedPlanId: [Int: String] = [:]
-    @State private var loadingFeed: Bool = false
+    @State private var loadingFeedChannels: Set<Int> = []
 
     // Current series & episode
     @State private var currentDrama: Drama?
@@ -42,10 +42,15 @@ struct PlayerScreenView: View {
     @State private var lastDecodedSeekSec: Double = -1
     @State private var swipeOffsetY: CGFloat = 0
     @State private var swipeOffsetX: CGFloat = 0
+    @State private var lockedSwipeAxis: Int = 0
+    @State private var dragTargetKey: String = ""
+    @State private var dragCachedImage: UIImage? = nil
     @State private var isSettlingSwipe: Bool = false
     @State private var detailLoading: Bool = false
+    @State private var detailLoadSeriesId: String = ""
     @State private var detailError: String? = nil
     @State private var transitionCoverImage: UIImage? = nil
+    @State private var warmStandbyTask: Task<Void, Never>? = nil
 
     // Intro sheet metadata
     @State private var introCreator: CreatorInfo?
@@ -110,17 +115,18 @@ struct PlayerScreenView: View {
 
                     // Overlay metadata on incoming standby video while dragging up
                     if draggingNext && standbyReadyForNext && deck.standby.isReadyToPlay, let preview = nextPreview {
-                        swipeMetadataOverlay(title: preview.title, subtitle: preview.subtitle, size: geo.size)
+                        swipeMetadataOverlay(seriesId: preview.seriesId, title: preview.title, subtitle: preview.subtitle, size: geo.size)
                             .offset(y: swipeOffsetY + geo.size.height)
                             .zIndex(2)
                     }
 
                     // First-frame curtain while target video is warming after swipe lands (prevents black flash)
-                    if let curtain = transitionCoverImage, swipeOffsetX == 0 && swipeOffsetY == 0 {
+                    if let curtain = transitionCoverImage {
                         Image(uiImage: curtain)
                             .resizable()
                             .scaledToFit()
                             .frame(width: geo.size.width, height: geo.size.height)
+                            .offset(x: swipeOffsetX, y: swipeOffsetY)
                             .zIndex(2)
                             .allowsHitTesting(false)
                     }
@@ -132,7 +138,14 @@ struct PlayerScreenView: View {
                             let targetList = feedDramas[targetCh] ?? []
                             let targetPos = min(feedIndex[targetCh] ?? 0, max(0, targetList.count - 1))
                             let targetDrama = targetList.isEmpty ? nil : targetList[targetPos]
-                            let cachedFrame = targetDrama.flatMap { cachedPreviewImage(for: $0) }
+                            let cachedFrame: UIImage? = {
+                                if let d = targetDrama {
+                                    let k = "ch:\(targetCh):\(d.seriesId)"
+                                    if dragTargetKey == k { return dragCachedImage }
+                                    return cachedPreviewImage(for: d, memoryOnly: true)
+                                }
+                                return nil
+                            }()
                             ZStack {
                                 RFTheme.bg
                                 if let frame = cachedFrame {
@@ -140,10 +153,15 @@ struct PlayerScreenView: View {
                                         .resizable()
                                         .scaledToFit()
                                         .frame(width: geo.size.width, height: geo.size.height)
+                                } else {
+                                    ProgressView()
+                                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                        .scaleEffect(1.2)
                                 }
-                                ProgressView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                                    .scaleEffect(1.3)
+                                if let d = targetDrama {
+                                    let sub = d.episodeCount > 0 ? (d.heat.isEmpty ? "共 \(d.episodeCount) 集" : "共 \(d.episodeCount) 集 · 热度 \(d.heat)") : d.heat
+                                    swipeMetadataOverlay(seriesId: d.seriesId, title: d.title, subtitle: sub, size: geo.size)
+                                }
                             }
                             .frame(width: geo.size.width, height: geo.size.height)
                             .offset(x: swipeOffsetX + (dir > 0 ? geo.size.width : -geo.size.width))
@@ -183,15 +201,39 @@ struct PlayerScreenView: View {
                                 if val.startLocation.y > geo.size.height - 56 { return }
                                 let dx = val.translation.width
                                 let dy = val.translation.height
-                                if !isSeriesMode && !isFullscreen && abs(dx) > abs(dy) {
+                                if lockedSwipeAxis == 0 {
+                                    lockedSwipeAxis = (!isSeriesMode && !isFullscreen && abs(dx) > abs(dy)) ? 1 : 2
+                                }
+                                if lockedSwipeAxis == 1 && !isSeriesMode && !isFullscreen {
                                     let dir = dx < 0 ? 1 : -1
-                                    let canMove = (dir > 0 && channelIndex < channels.count - 1) || (dir < 0 && channelIndex > 0)
+                                    let targetCh = channelIndex + dir
+                                    let canMove = (0..<channels.count).contains(targetCh)
                                     let clamped = max(-geo.size.width, min(geo.size.width, dx))
+                                    if canMove {
+                                        let list = feedDramas[targetCh] ?? []
+                                        if !list.isEmpty {
+                                            let pos = min(feedIndex[targetCh] ?? 0, list.count - 1)
+                                            let d = list[pos]
+                                            let k = "ch:\(targetCh):\(d.seriesId)"
+                                            if dragTargetKey != k {
+                                                dragTargetKey = k
+                                                dragCachedImage = cachedPreviewImage(for: d)
+                                            }
+                                        }
+                                    }
                                     swipeOffsetX = canMove ? clamped : clamped * 0.22
                                     swipeOffsetY = 0
                                 } else {
                                     let dir = dy < 0 ? 1 : -1
-                                    let canMove = adjacentPreviewInfo(direction: dir) != nil
+                                    let preview = adjacentPreviewInfo(direction: dir)
+                                    let canMove = preview != nil
+                                    if let p = preview {
+                                        let k = "v:\(p.seriesId):\(p.vid):\(p.preferResume)"
+                                        if dragTargetKey != k {
+                                            dragTargetKey = k
+                                            dragCachedImage = cachedPreviewImage(seriesId: p.seriesId, vid: p.vid, preferResume: p.preferResume)
+                                        }
+                                    }
                                     let clamped = max(-geo.size.height, min(geo.size.height, dy))
                                     swipeOffsetY = canMove ? clamped : clamped * 0.22
                                     swipeOffsetX = 0
@@ -199,33 +241,43 @@ struct PlayerScreenView: View {
                             }
                             .onEnded { val in
                                 guard !showEpisodeSheet && !showIntroSheet && !isDraggingSeek && !isSettlingSwipe else { return }
+                                let activeAxis = lockedSwipeAxis
+                                lockedSwipeAxis = 0
                                 let dx = val.translation.width
                                 let dy = val.translation.height
                                 let vx = val.predictedEndTranslation.width - dx
                                 let vy = val.predictedEndTranslation.height - dy
 
-                                if swipeOffsetX != 0 && !isSeriesMode && !isFullscreen {
+                                if (activeAxis == 1 || swipeOffsetX != 0) && !isSeriesMode && !isFullscreen {
                                     let dir = dx < 0 ? 1 : -1
                                     let targetCh = channelIndex + dir
                                     let canMove = (0..<channels.count).contains(targetCh)
                                     let commit = canMove && (abs(dx) > 42 || (abs(dx) > 14 && abs(vx) > 200))
+                                    let targetX: CGFloat = commit ? (dir > 0 ? -geo.size.width : geo.size.width) : 0
+                                    let remain = abs(targetX - swipeOffsetX)
+                                    let speedPx = max(abs(vx) * 4.5, max(1, geo.size.width) * 4.2)
+                                    let dur = max(0.10, min(0.22, Double(remain / speedPx)))
                                     if commit {
                                         isSettlingSwipe = true
                                         player.pause()
-                                        withAnimation(.easeOut(duration: 0.20)) {
-                                            swipeOffsetX = dir > 0 ? -geo.size.width : geo.size.width
+                                        withAnimation(.easeOut(duration: dur)) {
+                                            swipeOffsetX = targetX
                                         }
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + dur) {
                                             var tx = Transaction()
                                             tx.disablesAnimations = true
                                             withTransaction(tx) {
                                                 commitChannelSwipeSynchronously(targetCh)
                                                 swipeOffsetX = 0
+                                                dragTargetKey = ""
+                                                dragCachedImage = nil
                                                 isSettlingSwipe = false
                                             }
                                         }
                                     } else {
-                                        withAnimation(.easeOut(duration: 0.18)) { swipeOffsetX = 0 }
+                                        withAnimation(.easeOut(duration: dur)) { swipeOffsetX = 0 }
+                                        dragTargetKey = ""
+                                        dragCachedImage = nil
                                     }
                                     return
                                 }
@@ -233,26 +285,34 @@ struct PlayerScreenView: View {
                                 let dir = dy < 0 ? 1 : -1
                                 let canMove = adjacentPreviewInfo(direction: dir) != nil
                                 let commit = abs(dy) > 42 || (abs(dy) > 14 && abs(vy) > 200)
+                                let targetY: CGFloat = (commit && canMove) ? (dir > 0 ? -geo.size.height : geo.size.height) : 0
+                                let remain = abs(targetY - swipeOffsetY)
+                                let speedPx = max(abs(vy) * 4.5, max(1, geo.size.height) * 4.2)
+                                let dur = max(0.10, min(0.22, Double(remain / speedPx)))
                                 if commit && canMove {
                                     isSettlingSwipe = true
                                     player.pause()
-                                    withAnimation(.easeOut(duration: 0.20)) {
-                                        swipeOffsetY = dir > 0 ? -geo.size.height : geo.size.height
+                                    withAnimation(.easeOut(duration: dur)) {
+                                        swipeOffsetY = targetY
                                     }
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + dur) {
                                         var tx = Transaction()
                                         tx.disablesAnimations = true
                                         withTransaction(tx) {
                                             commitSwipeSynchronously(direction: dir)
                                             swipeOffsetY = 0
+                                            dragTargetKey = ""
+                                            dragCachedImage = nil
                                             isSettlingSwipe = false
                                         }
                                     }
                                 } else {
-                                    withAnimation(.easeOut(duration: 0.18)) {
+                                    withAnimation(.easeOut(duration: dur)) {
                                         swipeOffsetY = 0
                                         swipeOffsetX = 0
                                     }
+                                    dragTargetKey = ""
+                                    dragCachedImage = nil
                                     if commit && !canMove {
                                         if dir > 0 { stepForward() } else { stepBackward() }
                                     }
@@ -428,7 +488,10 @@ struct PlayerScreenView: View {
             }
         }
         .onChange(of: deck.active.isReadyToPlay) { ready in
-            if ready { transitionCoverImage = nil }
+            if ready && deck.active.isLayerReadyForDisplay { transitionCoverImage = nil }
+        }
+        .onChange(of: deck.active.isLayerReadyForDisplay) { ready in
+            if ready && deck.active.isReadyToPlay { transitionCoverImage = nil }
         }
         .onChange(of: deck.active.isError) { failed in
             if failed { transitionCoverImage = nil }
@@ -847,7 +910,8 @@ struct PlayerScreenView: View {
     }
 
     private func swipeFallbackPreviewPage(seriesId: String, vid: String, preferResume: Bool, title: String, subtitle: String, size: CGSize) -> some View {
-        let previewFrame = cachedPreviewImage(seriesId: seriesId, vid: vid, preferResume: preferResume)
+        let k = "v:\(seriesId):\(vid):\(preferResume)"
+        let previewFrame = (dragTargetKey == k) ? dragCachedImage : cachedPreviewImage(seriesId: seriesId, vid: vid, preferResume: preferResume, memoryOnly: true)
         return ZStack {
             RFTheme.bg
             if let frame = previewFrame {
@@ -860,18 +924,32 @@ struct PlayerScreenView: View {
                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     .scaleEffect(1.2)
             }
-            swipeMetadataOverlay(title: title, subtitle: subtitle, size: size)
+            swipeMetadataOverlay(seriesId: seriesId, title: title, subtitle: subtitle, size: size)
         }
         .frame(width: size.width, height: size.height)
         .clipped()
     }
 
-    private func swipeMetadataOverlay(title: String, subtitle: String, size: CGSize) -> some View {
-        ZStack {
+    private func swipeMetadataOverlay(seriesId: String, title: String, subtitle: String, size: CGSize) -> some View {
+        let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
+        let saved = !isSeriesMode ? RedfruitStore.shared.loadProgress(uid: uid, seriesId: seriesId) : nil
+        let progressFrac: CGFloat = {
+            guard let s = saved, s.durationMs > 0, s.positionMs > 300 else { return 0 }
+            return CGFloat(min(1.0, max(0.0, Double(s.positionMs) / Double(s.durationMs))))
+        }()
+        let isFav = app.favoriteIds.contains(seriesId)
+        let speedVal = RedfruitStore.shared.playbackSpeed
+        let speedLabel = speedVal == Float(Int(speedVal)) ? "\(Int(speedVal)).0×" : String(format: "%.2g×", speedVal)
+        let qualityLabel = "\(RedfruitStore.shared.preferredQuality)P"
+
+        return ZStack(alignment: .bottom) {
             RFTheme.scrimBottom
-            VStack {
+                .frame(height: 260)
+                .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
                 Spacer()
-                HStack {
+                HStack(alignment: .bottom, spacing: 10) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(title)
                             .font(.system(size: 19, weight: .bold))
@@ -882,15 +960,49 @@ struct PlayerScreenView: View {
                                 .font(.system(size: 13))
                                 .foregroundColor(RFTheme.textDim)
                         }
+                        Text(isSeriesMode ? "选集" : "观看全集")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(RFTheme.text)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 7)
+                            .background(Color.white.opacity(0.14))
+                            .cornerRadius(16)
+                            .padding(.top, 6)
                     }
                     .padding(.leading, 16)
-                    .padding(.trailing, 62)
-                    .padding(.bottom, isSeriesMode ? 88 : 66)
                     Spacer()
+                    VStack(spacing: 22) {
+                        Text(speedLabel)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(RFTheme.text)
+                        Text(qualityLabel)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(RFTheme.text)
+                        Image(systemName: isFav ? "star.fill" : "star")
+                            .font(.system(size: 24))
+                            .foregroundColor(isFav ? RFTheme.gold : RFTheme.text)
+                    }
+                    .frame(width: 50)
+                    .padding(.trailing, 5)
+                    .padding(.bottom, 86)
                 }
+                .padding(.bottom, isSeriesMode ? 44 : 26)
+
+                // Preview progress bar aligned to resume position
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: 2.5)
+                    Capsule()
+                        .fill(RFTheme.accent)
+                        .frame(width: max(0, (size.width - 32) * progressFrac), height: 2.5)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, isSeriesMode ? 24 : 10)
             }
         }
         .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
     }
 
     private func introSheetOverlay(drama: Drama, height: CGFloat) -> some View {
@@ -1019,29 +1131,29 @@ struct PlayerScreenView: View {
 
     // MARK: - Actions & Feed Logic
 
-    private func cachedPreviewImage(seriesId: String, vid: String, preferResume: Bool) -> UIImage? {
-        if preferResume, let resumeImg = FirstFrameCache.shared.cachedResumeImage(seriesId: seriesId, vid: vid) {
+    private func cachedPreviewImage(seriesId: String, vid: String, preferResume: Bool, memoryOnly: Bool = false) -> UIImage? {
+        if preferResume, let resumeImg = FirstFrameCache.shared.cachedResumeImage(seriesId: seriesId, vid: vid, memoryOnly: memoryOnly) {
             return resumeImg
         }
-        return FirstFrameCache.shared.cachedImage(seriesId: seriesId, vid: vid)
+        return FirstFrameCache.shared.cachedImage(seriesId: seriesId, vid: vid, memoryOnly: memoryOnly)
     }
 
-    private func cachedPreviewImage(for drama: Drama) -> UIImage? {
+    private func cachedPreviewImage(for drama: Drama, memoryOnly: Bool = false) -> UIImage? {
         let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
         let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
         let targetVid = (saved?.vid.isEmpty == false) ? saved!.vid : drama.firstVid
         let preferResume = (saved?.positionMs ?? 0) > 1500
-        if let hit = cachedPreviewImage(seriesId: drama.seriesId, vid: targetVid, preferResume: preferResume) {
+        if let hit = cachedPreviewImage(seriesId: drama.seriesId, vid: targetVid, preferResume: preferResume, memoryOnly: memoryOnly) {
             return hit
         }
         if targetVid != drama.firstVid {
-            return FirstFrameCache.shared.cachedImage(seriesId: drama.seriesId, vid: drama.firstVid)
+            return FirstFrameCache.shared.cachedImage(seriesId: drama.seriesId, vid: drama.firstVid, memoryOnly: memoryOnly)
         }
         return nil
     }
 
     private func switchChannel(_ idx: Int) {
-        guard idx != channelIndex, (0...2).contains(idx) else { return }
+        guard !isSettlingSwipe, idx != channelIndex, (0...2).contains(idx) else { return }
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -1051,20 +1163,27 @@ struct PlayerScreenView: View {
 
     private func commitChannelSwipeSynchronously(_ idx: Int) {
         guard idx != channelIndex, (0...2).contains(idx) else { return }
-        PreloadManager.shared.clear()
+        warmStandbyTask?.cancel()
+        warmStandbyTask = nil
         deck.standby.loadTask?.cancel()
         deck.standby.cleanupPlayback()
-        player.prepareForTransition()
         channelIndex = idx
         RedfruitStore.shared.homeChannelIndex = idx
         if let list = feedDramas[idx], !list.isEmpty {
             let pos = min(feedIndex[idx] ?? 0, list.count - 1)
             let d = list[pos]
+            let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
+            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: d.seriesId)
+            player.prepareForTransition(
+                initialPositionMs: (saved?.positionMs ?? 0) > 300 ? (saved?.positionMs ?? 0) : 0,
+                initialDurationMs: saved?.durationMs ?? 0
+            )
             transitionCoverImage = cachedPreviewImage(for: d)
             currentDrama = d
             currentDetail = nil
             detailError = nil
         } else {
+            player.prepareForTransition()
             transitionCoverImage = nil
             currentDrama = nil
             currentDetail = nil
@@ -1075,13 +1194,14 @@ struct PlayerScreenView: View {
 
     private func ensureFeedLoaded(for chIdx: Int) async {
         if let list = feedDramas[chIdx], !list.isEmpty {
+            guard chIdx == channelIndex else { return }
             let pos = min(feedIndex[chIdx] ?? 0, list.count - 1)
             await openSeriesDrama(list[pos], wantedEp: nil)
             return
         }
-        guard !loadingFeed else { return }
-        loadingFeed = true
-        defer { loadingFeed = false }
+        guard !loadingFeedChannels.contains(chIdx) else { return }
+        loadingFeedChannels.insert(chIdx)
+        defer { loadingFeedChannels.remove(chIdx) }
         do {
             let reg = try await RedfruitApi.ensureRegistered(app.account)
             if reg != app.account { app.account = reg }
@@ -1099,21 +1219,23 @@ struct PlayerScreenView: View {
             feedCellId[chIdx] = page.cellId
             feedPlanId[chIdx] = page.planId
             feedIndex[chIdx] = 0
-            if let first = page.dramas.first {
+            if chIdx == channelIndex, let first = page.dramas.first {
                 await openSeriesDrama(first, wantedEp: nil)
             }
         } catch {
-            app.showToast("推荐加载失败：\(error.localizedDescription)")
+            if chIdx == channelIndex {
+                app.showToast("推荐加载失败：\(error.localizedDescription)")
+            }
         }
     }
 
     private func loadMoreFeedIfNeeded(for chIdx: Int) {
         let list = feedDramas[chIdx] ?? []
         let cur = feedIndex[chIdx] ?? 0
-        guard cur + 3 >= list.count, !loadingFeed else { return }
+        guard cur + 3 >= list.count, !loadingFeedChannels.contains(chIdx) else { return }
         Task {
-            loadingFeed = true
-            defer { loadingFeed = false }
+            loadingFeedChannels.insert(chIdx)
+            defer { loadingFeedChannels.remove(chIdx) }
             let chId = channels[chIdx].id
             if let page = try? await RedfruitApi.feed(
                 state: app.account, channel: chId,
@@ -1133,17 +1255,25 @@ struct PlayerScreenView: View {
     }
 
     private func ensureCurrentDetailLoaded(for drama: Drama) async {
-        guard !detailLoading else { return }
+        guard detailLoadSeriesId != drama.seriesId else { return }
+        detailLoadSeriesId = drama.seriesId
         detailLoading = true
         detailError = nil
-        defer { detailLoading = false }
+        defer {
+            if detailLoadSeriesId == drama.seriesId {
+                detailLoadSeriesId = ""
+                detailLoading = false
+            }
+        }
         do {
             let detail = try await app.cachedDetail(seriesId: drama.seriesId)
             if currentDrama?.seriesId == drama.seriesId {
                 currentDetail = detail
             }
         } catch {
-            detailError = error.localizedDescription
+            if currentDrama?.seriesId == drama.seriesId {
+                detailError = error.localizedDescription
+            }
         }
     }
 
@@ -1208,24 +1338,33 @@ struct PlayerScreenView: View {
         )
 
         // Also pre-decode first frame into standby AVPlayer for seamless swipe handoff
-        Task {
+        let expectedChannel = channelIndex
+        warmStandbyTask?.cancel()
+        warmStandbyTask = Task {
             if let prepared = await PreloadManager.shared.obtainIfStarted(
                 uid: uid, seriesId: targetSeriesId, episodeIndex: epIdx, quality: quality
             ) {
-                if currentDrama?.seriesId != targetSeriesId && !Task.isCancelled {
-                    deck.standby.prewarmEpisode(
-                        seriesId: prepared.detail.seriesId,
-                        episode: prepared.episode,
-                        episodeCount: prepared.detail.episodeCount,
-                        startMs: startMs,
-                        preloaded: prepared
-                    )
-                } else if isSeriesMode && prepared.episode.index != currentEpisodeIndex && !Task.isCancelled {
+                guard !Task.isCancelled else { return }
+                if isSeriesMode {
+                    guard prepared.detail.seriesId == currentDrama?.seriesId,
+                          prepared.episode.index > currentEpisodeIndex else { return }
                     deck.standby.prewarmEpisode(
                         seriesId: prepared.detail.seriesId,
                         episode: prepared.episode,
                         episodeCount: prepared.detail.episodeCount,
                         startMs: 0,
+                        preloaded: prepared
+                    )
+                } else {
+                    guard expectedChannel == channelIndex else { return }
+                    let list = feedDramas[channelIndex] ?? []
+                    let nextIdx = (feedIndex[channelIndex] ?? 0) + 1
+                    guard nextIdx < list.count, list[nextIdx].seriesId == targetSeriesId else { return }
+                    deck.standby.prewarmEpisode(
+                        seriesId: prepared.detail.seriesId,
+                        episode: prepared.episode,
+                        episodeCount: prepared.detail.episodeCount,
+                        startMs: startMs,
                         preloaded: prepared
                     )
                 }
@@ -1274,10 +1413,11 @@ struct PlayerScreenView: View {
         }
 
         // 2. Normal detail fetch
+        detailLoadSeriesId = drama.seriesId
         detailLoading = true
         do {
             let detail = try await app.cachedDetail(seriesId: drama.seriesId)
-            detailLoading = false
+            if detailLoadSeriesId == drama.seriesId { detailLoadSeriesId = ""; detailLoading = false }
             if currentDrama?.seriesId != drama.seriesId { return }
             currentDetail = detail
             let ep = PlaybackPolicy.available(detail.episodes, wantedIndex: targetIndex)
@@ -1297,16 +1437,18 @@ struct PlayerScreenView: View {
             )
             warmNextPreload()
         } catch {
-            detailLoading = false
+            if detailLoadSeriesId == drama.seriesId { detailLoadSeriesId = ""; detailLoading = false }
+            guard currentDrama?.seriesId == drama.seriesId else { return }
             detailError = error.localizedDescription
             if !drama.firstVid.isEmpty {
                 let ep = Episode(index: max(1, targetIndex), vid: drama.firstVid)
                 currentEpisodeIndex = ep.index
+                let startMs: Int64 = (saved?.episodeIndex == ep.index && wantedEp == nil) ? (saved?.positionMs ?? 0) : 0
                 player.loadEpisode(
                     seriesId: drama.seriesId,
                     episode: ep,
                     episodeCount: max(drama.episodeCount, 1),
-                    startMs: 0,
+                    startMs: startMs,
                     autoPlay: isSeriesMode || isTabActive
                 )
                 warmNextPreload()
@@ -1369,7 +1511,10 @@ struct PlayerScreenView: View {
             } else {
                 currentEpisodeIndex = targetIndex
                 transitionCoverImage = cachedPreviewImage(for: nextDrama)
-                player.prepareForTransition()
+                player.prepareForTransition(
+                    initialPositionMs: (saved?.positionMs ?? 0) > 300 ? (saved?.positionMs ?? 0) : 0,
+                    initialDurationMs: saved?.durationMs ?? 0
+                )
                 Task { await openSeriesDrama(nextDrama, wantedEp: nil) }
             }
         }

@@ -12,9 +12,24 @@ final class FirstFrameCache {
     private let dir: URL
 
     private init() {
-        mem.totalCostLimit = 8 * 1024 * 1024
+        mem.countLimit = 40
+        mem.totalCostLimit = 24 * 1024 * 1024
         dir = RedfruitStore.cacheRoot.appendingPathComponent("first_frames", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    private func imageCost(_ img: UIImage) -> Int {
+        let w = Int(img.size.width * img.scale)
+        let h = Int(img.size.height * img.scale)
+        return max(1, w * h * 4)
+    }
+
+    private func decodeForDisplay(_ data: Data) -> UIImage? {
+        guard let raw = UIImage(data: data) else { return nil }
+        if #available(iOS 15.0, *) {
+            return raw.preparingForDisplay() ?? raw
+        }
+        return raw
     }
 
     private func fileUrl(seriesId: String, vid: String, isResume: Bool = false) -> URL {
@@ -23,25 +38,27 @@ final class FirstFrameCache {
         return dir.appendingPathComponent("\(prefix)\(key).jpg")
     }
 
-    func cachedImage(seriesId: String, vid: String) -> UIImage? {
+    func cachedImage(seriesId: String, vid: String, memoryOnly: Bool = false) -> UIImage? {
         guard !seriesId.isEmpty else { return nil }
         let memKey = "\(seriesId):\(vid)" as NSString
         if let hit = mem.object(forKey: memKey) { return hit }
+        guard !memoryOnly else { return nil }
         let url = fileUrl(seriesId: seriesId, vid: vid, isResume: false)
-        if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-            mem.setObject(img, forKey: memKey, cost: data.count)
+        if let data = try? Data(contentsOf: url), let img = decodeForDisplay(data) {
+            mem.setObject(img, forKey: memKey, cost: imageCost(img))
             return img
         }
         return nil
     }
 
-    func cachedResumeImage(seriesId: String, vid: String) -> UIImage? {
+    func cachedResumeImage(seriesId: String, vid: String, memoryOnly: Bool = false) -> UIImage? {
         guard !seriesId.isEmpty, !vid.isEmpty else { return nil }
         let memKey = "resume:\(seriesId):\(vid)" as NSString
         if let hit = mem.object(forKey: memKey) { return hit }
+        guard !memoryOnly else { return nil }
         let url = fileUrl(seriesId: seriesId, vid: vid, isResume: true)
-        if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-            mem.setObject(img, forKey: memKey, cost: data.count)
+        if let data = try? Data(contentsOf: url), let img = decodeForDisplay(data) {
+            mem.setObject(img, forKey: memKey, cost: imageCost(img))
             return img
         }
         return nil
@@ -65,7 +82,7 @@ final class FirstFrameCache {
                 if let jpeg = ui.jpegData(compressionQuality: 0.82) {
                     try? jpeg.write(to: url, options: .atomic)
                     let memKey = "resume:\(seriesId):\(vid)" as NSString
-                    self.mem.setObject(ui, forKey: memKey, cost: jpeg.count)
+                    self.mem.setObject(ui, forKey: memKey, cost: self.imageCost(ui))
                     self.pruneOldFiles()
                 }
             } catch {}
@@ -90,7 +107,7 @@ final class FirstFrameCache {
                 if let jpeg = ui.jpegData(compressionQuality: 0.82) {
                     try? jpeg.write(to: url, options: .atomic)
                     let memKey = "\(seriesId):\(vid)" as NSString
-                    self.mem.setObject(ui, forKey: memKey, cost: jpeg.count)
+                    self.mem.setObject(ui, forKey: memKey, cost: self.imageCost(ui))
                     self.pruneOldFiles()
                 }
             } catch {}
@@ -113,13 +130,13 @@ final class FirstFrameCache {
     private func pruneOldFiles() {
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]),
-              urls.count > 40 else { return }
+              urls.count > 80 else { return }
         let sorted = urls.sorted {
             let d0 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             let d1 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return d0 < d1
         }
-        for u in sorted.prefix(urls.count - 40) {
+        for u in sorted.prefix(urls.count - 80) {
             try? fm.removeItem(at: u)
         }
     }

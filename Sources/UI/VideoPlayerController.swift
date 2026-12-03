@@ -17,6 +17,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     @Published var currentSource: MediaSource?
     @Published var availableSources: [MediaSource] = []
     @Published var isReadyToPlay: Bool = false
+    @Published var isLayerReadyForDisplay: Bool = false
 
     let player = AVPlayer()
     var onEpisodeFinished: (() -> Void)?
@@ -30,6 +31,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     private var statusObserver: NSKeyValueObservation?
     private var sizeObserver: NSKeyValueObservation?
     private var rateObserver: NSKeyValueObservation?
+    private var displayObserver: NSKeyValueObservation?
     private var spinnerTask: Task<Void, Never>?
     private var readyTimeoutTask: Task<Void, Never>?
     private(set) var loadTask: Task<Void, Never>?
@@ -82,6 +84,13 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     }
 
     func attachPip(layer: AVPlayerLayer) {
+        displayObserver?.invalidate()
+        displayObserver = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] l, _ in
+            let ready = l.isReadyForDisplay
+            Task { @MainActor in
+                self?.isLayerReadyForDisplay = ready
+            }
+        }
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         if pipController == nil, let pip = AVPictureInPictureController(playerLayer: layer) {
             pip.delegate = self
@@ -393,14 +402,14 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
             player.playImmediately(atRate: speed)
         } else {
             player.pause()
-            saveProgress(syncCloud: true)
+            saveProgress(syncCloud: true, captureFrame: true)
         }
     }
 
     func pause() {
         wantedPlaying = false
         player.pause()
-        saveProgress(syncCloud: true)
+        saveProgress(syncCloud: true, captureFrame: true)
     }
 
     func resume() {
@@ -452,9 +461,9 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         }
     }
 
-    func saveProgress(syncCloud: Bool) {
+    func saveProgress(syncCloud: Bool, captureFrame: Bool = false) {
         guard !isStandby, !currentSeriesId.isEmpty, !currentVid.isEmpty, durationMs > 0 else { return }
-        if currentMs > 1500, let asset = player.currentItem?.asset {
+        if captureFrame, currentMs > 1500, let asset = player.currentItem?.asset {
             FirstFrameCache.shared.captureResumeFrame(asset: asset, seriesId: currentSeriesId, vid: currentVid, atMs: currentMs)
         }
         AppState.shared.recordProgress(
@@ -498,6 +507,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         sizeObserver?.invalidate(); sizeObserver = nil
         if let e = endObserver { NotificationCenter.default.removeObserver(e); endObserver = nil }
         isReadyToPlay = false
+        isLayerReadyForDisplay = false
         pendingInitialSeekMs = 0
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -509,9 +519,13 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
 
     /// Immediately clears the displayed video frame when committing a swipe transition
     /// so the previous episode/drama never flashes back at y = 0.
-    func prepareForTransition() {
+    func prepareForTransition(initialPositionMs: Int64 = 0, initialDurationMs: Int64 = 0) {
+        saveProgress(syncCloud: false, captureFrame: true)
         loadTask?.cancel()
         cleanupPlayback()
+        currentSource = nil
+        currentMs = initialPositionMs
+        durationMs = initialDurationMs
         isError = false
         isLoading = true
         statusText = nil
@@ -519,7 +533,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     }
 
     func shutdown() {
-        saveProgress(syncCloud: true)
+        saveProgress(syncCloud: true, captureFrame: true)
         loadTask?.cancel()
         cleanupPlayback()
         if let obs = timeObserver {
@@ -527,6 +541,8 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
             timeObserver = nil
         }
         rateObserver?.invalidate()
+        displayObserver?.invalidate()
+        displayObserver = nil
     }
 }
 
@@ -587,7 +603,7 @@ final class DualPlayerDeck: ObservableObject {
 
     func swapToStandby(speed: Float) {
         let oldActive = active
-        oldActive.saveProgress(syncCloud: true)
+        oldActive.saveProgress(syncCloud: true, captureFrame: true)
         oldActive.loadTask?.cancel()
         oldActive.cleanupPlayback()
         oldActive.isStandby = true

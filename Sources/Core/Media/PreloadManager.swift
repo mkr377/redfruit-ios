@@ -46,6 +46,9 @@ final class PreloadManager {
             lock.unlock()
             s?.close()
         }
+        deinit {
+            close()
+        }
     }
 
     private final class Job {
@@ -59,7 +62,7 @@ final class PreloadManager {
     private let lock = NSLock()
     private var jobs: [String: Job] = [:]
     private var order: [String] = []
-    private let maxEntries = 6
+    private let maxEntries = 10
 
     private init() {}
 
@@ -150,11 +153,14 @@ final class PreloadManager {
                         : BlockMediaCache(identity: "\(detail.seriesId)_\(ep.vid)", source: chosen, decryptCenc: chosen.encrypted)
                     do {
                         try await stream.prepare()
-                        if Task.isCancelled || self.isCancelled(job) {
+                        self.lock.lock()
+                        let aborted = Task.isCancelled || job.cancelled
+                        if !aborted { prepared.retain(stream: stream, source: chosen) }
+                        self.lock.unlock()
+                        if aborted {
                             stream.close()
                             return nil
                         }
-                        prepared.retain(stream: stream, source: chosen)
                     } catch {
                         stream.close()
                     }
