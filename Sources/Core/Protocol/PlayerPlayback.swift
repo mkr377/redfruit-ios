@@ -140,7 +140,7 @@ final class PlayerPlayback {
                     recordFailure(idKey: idKey, route: route, empty: false, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
                     return []
                 case .empty:
-                    if route < 2 { MedusaV5.clearSdiToken(did: did, iid: iid, cdid: cdid) }
+                    if route < 2 { MedusaV5.clearSdiToken(did: state.deviceId, iid: state.installId, cdid: state.cdid) }
                     recordFailure(idKey: idKey, route: route, empty: true, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
                     continue
                 case .httpError:
