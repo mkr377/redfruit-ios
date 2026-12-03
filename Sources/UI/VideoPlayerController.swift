@@ -1,0 +1,411 @@
+import SwiftUI
+import AVFoundation
+import AVKit
+
+@MainActor
+final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
+    @Published var isPlaying: Bool = false
+    @Published var isLoading: Bool = false
+    @Published var showSpinner: Bool = false
+    @Published var statusText: String? = nil
+    @Published var isError: Bool = false
+    @Published var currentMs: Int64 = 0
+    @Published var durationMs: Int64 = 0
+    @Published var videoSize: CGSize = .zero
+    @Published var speed: Float = RedfruitStore.shared.playbackSpeed
+    @Published var currentSource: MediaSource?
+    @Published var availableSources: [MediaSource] = []
+
+    let player = AVPlayer()
+    var onEpisodeFinished: (() -> Void)?
+
+    private var activeToken: String?
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var statusObserver: NSKeyValueObservation?
+    private var sizeObserver: NSKeyValueObservation?
+    private var rateObserver: NSKeyValueObservation?
+    private var spinnerTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
+    private var pipController: AVPictureInPictureController?
+
+    private var currentSeriesId: String = ""
+    private var currentVid: String = ""
+    private var currentEpisodeIndex: Int = 1
+    private var currentEpisodeCount: Int = 1
+    private var wantedPlaying: Bool = true
+    private var isSeeking: Bool = false
+    private var watchedMs: Int64 = 0
+    private var lastTickMs: Int64 = 0
+    private var lastLocalSave: Date = .distantPast
+    private var lastCloudSync: Date = .distantPast
+    private var recoveryAttempts: Int = 0
+    private var failedKeys = Set<String>()
+
+    var isLandscapeVideo: Bool {
+        videoSize.width > videoSize.height && videoSize.width > 0
+    }
+
+    override init() {
+        super.init()
+        configureAudioSession()
+        player.automaticallyWaitsToMinimizeStalling = true
+        rateObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
+            Task { @MainActor in
+                self?.isPlaying = (p.timeControlStatus != .paused)
+                if p.timeControlStatus == .playing {
+                    self?.stopSpinner()
+                    self?.isLoading = false
+                    self?.statusText = nil
+                    self?.isError = false
+                } else if p.timeControlStatus == .waitingToPlayAtSpecifiedRate && self?.wantedPlaying == true {
+                    self?.scheduleSpinner()
+                }
+            }
+        }
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+            Task { @MainActor in self?.handleTick(time) }
+        }
+    }
+
+    private func configureAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+        try? session.setActive(true)
+    }
+
+    func attachPip(layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if pipController == nil, let pip = AVPictureInPictureController(playerLayer: layer) {
+            pip.delegate = self
+            if #available(iOS 14.2, *) {
+                pip.canStartPictureInPictureAutomaticallyFromInline = true
+            }
+            self.pipController = pip
+        }
+    }
+
+    func loadEpisode(seriesId: String, episode: Episode, episodeCount: Int, startMs: Int64 = 0, autoPlay: Bool = true) {
+        saveProgress(syncCloud: true)
+        loadTask?.cancel()
+        cleanupPlayback()
+
+        self.currentSeriesId = seriesId
+        self.currentVid = episode.vid
+        self.currentEpisodeIndex = episode.index
+        self.currentEpisodeCount = max(episodeCount, episode.index)
+        self.wantedPlaying = autoPlay
+        self.watchedMs = 0
+        self.lastTickMs = 0
+        self.currentMs = startMs
+        self.durationMs = episode.durationMs
+        self.recoveryAttempts = 0
+        self.failedKeys.removeAll()
+        self.availableSources = []
+        self.currentSource = nil
+        self.isError = false
+        self.isLoading = true
+        self.statusText = "正在加载…"
+        scheduleSpinner()
+
+        loadTask = Task { [weak self] in
+            guard let self = self else { return }
+            let state = AppState.shared.account
+            let sources = await RedfruitApi.sources(state: state, vid: episode.vid, seriesId: seriesId)
+            if Task.isCancelled { return }
+            self.availableSources = sources
+            guard let chosen = PlaybackPolicy.choose(all: sources, preferred: RedfruitStore.shared.preferredQuality) else {
+                self.failWith("暂无可用片源，点击重试")
+                return
+            }
+            await self.startSource(chosen, seekMs: startMs)
+        }
+    }
+
+    func switchQuality(_ source: MediaSource) {
+        let pos = currentMs
+        let keepPlay = wantedPlaying
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            guard let self = self else { return }
+            self.isLoading = true
+            self.scheduleSpinner()
+            self.wantedPlaying = keepPlay
+            await self.startSource(source, seekMs: pos)
+        }
+    }
+
+    func retryCurrent() {
+        recoveryAttempts = 0
+        failedKeys.removeAll()
+        let ep = Episode(index: currentEpisodeIndex, vid: currentVid, durationMs: durationMs)
+        loadEpisode(seriesId: currentSeriesId, episode: ep, episodeCount: currentEpisodeCount, startMs: currentMs, autoPlay: true)
+    }
+
+    private func startSource(_ source: MediaSource, seekMs: Int64) async {
+        currentSource = source
+        do {
+            let stream: MediaStreamSource
+            if source.isWeb {
+                stream = WebDashStream(identity: "\(currentSeriesId)_\(currentVid)", source: source)
+            } else {
+                stream = BlockMediaCache(identity: "\(currentSeriesId)_\(currentVid)", source: source, decryptCenc: source.encrypted)
+            }
+            try await stream.prepare()
+            if Task.isCancelled { stream.close(); return }
+
+            let (token, proxyUrl) = try LocalMediaProxy.shared.register(source: stream)
+            if let old = activeToken { LocalMediaProxy.shared.unregister(token: old) }
+            activeToken = token
+
+            let asset = AVURLAsset(url: proxyUrl)
+            let item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 3.0
+            item.audioTimePitchAlgorithm = .spectral
+
+            observeItem(item, seekMs: seekMs)
+            player.replaceCurrentItem(with: item)
+            if wantedPlaying {
+                player.playImmediately(atRate: speed)
+            }
+        } catch {
+            if Task.isCancelled { return }
+            await recoverFromError(source: source, message: error.localizedDescription)
+        }
+    }
+
+    private func observeItem(_ item: AVPlayerItem, seekMs: Int64) {
+        statusObserver?.invalidate()
+        sizeObserver?.invalidate()
+        if let e = endObserver { NotificationCenter.default.removeObserver(e); endObserver = nil }
+
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self] it, _ in
+            Task { @MainActor in
+                guard let self = self else { return }
+                switch it.status {
+                case .readyToPlay:
+                    let dur = it.duration.seconds
+                    if dur.isFinite && dur > 0 { self.durationMs = Int64(dur * 1000) }
+                    if seekMs > 300 {
+                        let target = CMTime(seconds: Double(seekMs) / 1000.0, preferredTimescale: 600)
+                        await self.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                    if self.wantedPlaying {
+                        self.player.playImmediately(atRate: self.speed)
+                    }
+                    self.stopSpinner()
+                    self.isLoading = false
+                    self.statusText = nil
+                    self.isError = false
+                case .failed:
+                    if let src = self.currentSource {
+                        await self.recoverFromError(source: src, message: it.error?.localizedDescription ?? "播放失败")
+                    } else {
+                        self.failWith("播放失败，点击重试")
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        sizeObserver = item.observe(\.presentationSize, options: [.new]) { [weak self] it, _ in
+            Task { @MainActor in
+                if it.presentationSize.width > 0 && it.presentationSize.height > 0 {
+                    self?.videoSize = it.presentationSize
+                }
+            }
+        }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.saveProgress(syncCloud: true)
+                self?.onEpisodeFinished?()
+            }
+        }
+    }
+
+    private func recoverFromError(source: MediaSource, message: String) async {
+        failedKeys.insert(source.failureKey)
+        recoveryAttempts += 1
+        guard recoveryAttempts <= 3 else {
+            failWith("\(message) · 点击重试")
+            return
+        }
+        let remaining = availableSources.filter { !failedKeys.contains($0.failureKey) }
+        if let next = PlaybackPolicy.choose(all: remaining, preferred: RedfruitStore.shared.preferredQuality) {
+            await startSource(next, seekMs: currentMs)
+            return
+        }
+        let fetched = await RedfruitApi.recoverSources(
+            state: AppState.shared.account,
+            vid: currentVid,
+            seriesId: currentSeriesId,
+            failedWeb: source.isWeb
+        )
+        let fresh = fetched.filter { !failedKeys.contains($0.failureKey) }
+        if !fresh.isEmpty {
+            availableSources = fresh
+            if let next = PlaybackPolicy.choose(all: fresh, preferred: RedfruitStore.shared.preferredQuality) {
+                await startSource(next, seekMs: currentMs)
+                return
+            }
+        }
+        failWith("\(message) · 点击重试")
+    }
+
+    func togglePlay() {
+        if isError { retryCurrent(); return }
+        wantedPlaying.toggle()
+        if wantedPlaying {
+            player.playImmediately(atRate: speed)
+        } else {
+            player.pause()
+            saveProgress(syncCloud: true)
+        }
+    }
+
+    func pause() {
+        wantedPlaying = false
+        player.pause()
+        saveProgress(syncCloud: true)
+    }
+
+    func resume() {
+        wantedPlaying = true
+        player.playImmediately(atRate: speed)
+    }
+
+    func setSpeed(_ newSpeed: Float) {
+        speed = newSpeed
+        RedfruitStore.shared.playbackSpeed = newSpeed
+        if wantedPlaying && player.timeControlStatus != .paused {
+            player.rate = newSpeed
+        }
+    }
+
+    func beginSeek() { isSeeking = true }
+
+    func seek(toFraction frac: Double) {
+        guard durationMs > 0 else { isSeeking = false; return }
+        let clamped = min(max(frac, 0), 1)
+        let targetMs = Int64(Double(durationMs) * clamped)
+        currentMs = targetMs
+        let target = CMTime(seconds: Double(targetMs) / 1000.0, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in self?.isSeeking = false }
+        }
+    }
+
+    private func handleTick(_ time: CMTime) {
+        guard !isSeeking else { return }
+        let sec = time.seconds
+        guard sec.isFinite && sec >= 0 else { return }
+        let posMs = Int64(sec * 1000)
+        if isPlaying && lastTickMs > 0 {
+            let delta = posMs - lastTickMs
+            if delta > 0 && delta < 2500 { watchedMs += min(1000, delta) }
+        }
+        lastTickMs = posMs
+        currentMs = posMs
+
+        let now = Date()
+        if watchedMs > 0 && now.timeIntervalSince(lastLocalSave) >= 3.0 {
+            lastLocalSave = now
+            saveProgress(syncCloud: false)
+        }
+        if watchedMs >= 5000 && now.timeIntervalSince(lastCloudSync) >= 30.0 {
+            lastCloudSync = now
+            saveProgress(syncCloud: true)
+        }
+    }
+
+    func saveProgress(syncCloud: Bool) {
+        guard !currentSeriesId.isEmpty, !currentVid.isEmpty, durationMs > 0 else { return }
+        AppState.shared.recordProgress(
+            seriesId: currentSeriesId,
+            vid: currentVid,
+            episodeIndex: currentEpisodeIndex,
+            episodeCount: currentEpisodeCount,
+            positionMs: currentMs,
+            durationMs: durationMs,
+            watchedMs: watchedMs,
+            syncCloud: syncCloud
+        )
+    }
+
+    private func scheduleSpinner() {
+        spinnerTask?.cancel()
+        spinnerTask = Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if !Task.isCancelled && (isLoading || player.timeControlStatus == .waitingToPlayAtSpecifiedRate) {
+                showSpinner = true
+            }
+        }
+    }
+
+    private func stopSpinner() {
+        spinnerTask?.cancel()
+        showSpinner = false
+    }
+
+    private func failWith(_ msg: String) {
+        stopSpinner()
+        isLoading = false
+        isError = true
+        statusText = msg
+    }
+
+    func cleanupPlayback() {
+        stopSpinner()
+        statusObserver?.invalidate(); statusObserver = nil
+        sizeObserver?.invalidate(); sizeObserver = nil
+        if let e = endObserver { NotificationCenter.default.removeObserver(e); endObserver = nil }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        if let tok = activeToken {
+            LocalMediaProxy.shared.unregister(token: tok)
+            activeToken = nil
+        }
+    }
+
+    func shutdown() {
+        saveProgress(syncCloud: true)
+        loadTask?.cancel()
+        cleanupPlayback()
+        if let obs = timeObserver {
+            player.removeTimeObserver(obs)
+            timeObserver = nil
+        }
+        rateObserver?.invalidate()
+    }
+}
+
+struct AVPlayerSurfaceView: UIViewRepresentable {
+    let controller: RedfruitPlayerController
+
+    final class PlayerUIView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    func makeUIView(context: Context) -> PlayerUIView {
+        let v = PlayerUIView()
+        v.backgroundColor = UIColor(red: 11/255, green: 11/255, blue: 12/255, alpha: 1)
+        v.playerLayer.player = controller.player
+        v.playerLayer.videoGravity = .resizeAspect
+        controller.attachPip(layer: v.playerLayer)
+        return v
+    }
+
+    func updateUIView(_ uiView: PlayerUIView, context: Context) {
+        if uiView.playerLayer.player !== controller.player {
+            uiView.playerLayer.player = controller.player
+            controller.attachPip(layer: uiView.playerLayer)
+        }
+    }
+}

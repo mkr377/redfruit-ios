@@ -1,0 +1,71 @@
+name: Build Redfruit iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Core Crypto & Signing Parity Tests
+        run: |
+          swiftc -O \
+            Sources/Core/Crypto/ByteUtils.swift \
+            Sources/Core/Crypto/DeviceProfile.swift \
+            Sources/Core/Crypto/Sm3.swift \
+            Sources/Core/Crypto/SignConst.swift \
+            Sources/Core/Crypto/Sign.swift \
+            Sources/Core/Crypto/MetasecVm.swift \
+            Sources/Core/Crypto/MedusaV5.swift \
+            Sources/Core/Crypto/PlayerSign.swift \
+            Sources/Core/Crypto/FallbackUrl.swift \
+            Tests/CryptoParityTest.swift \
+            -lz -o /tmp/redfruit-crypto-test
+          /tmp/redfruit-crypto-test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release .app
+        run: |
+          xcodebuild \
+            -project Redfruit.xcodeproj \
+            -scheme Redfruit \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package SideStore IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Redfruit.app Payload/
+          ls -la Payload/Redfruit.app
+          test -d Payload/Redfruit.app/LaunchScreen.storyboardc
+          test -f Payload/Redfruit.app/player-v5-data.gz
+          plutil -p Payload/Redfruit.app/Info.plist | grep -q "UILaunchStoryboardName"
+          ! plutil -p Payload/Redfruit.app/Info.plist | grep -q "NSAllowsLocalNetworking"
+          zip -qry Redfruit-iOS-Universal.ipa Payload
+          ls -lh Redfruit-iOS-Universal.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Redfruit-iOS-Universal
+          path: Redfruit-iOS-Universal.ipa
+          retention-days: 30
