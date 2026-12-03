@@ -189,13 +189,18 @@ struct PlayerScreenView: View {
                                     let commit = canMove && (abs(dx) > 42 || (abs(dx) > 14 && abs(vx) > 200))
                                     if commit {
                                         isSettlingSwipe = true
+                                        player.pause()
                                         withAnimation(.easeOut(duration: 0.20)) {
                                             swipeOffsetX = dir > 0 ? -geo.size.width : geo.size.width
                                         }
                                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
-                                            swipeOffsetX = 0
-                                            isSettlingSwipe = false
-                                            switchChannel(targetCh)
+                                            var tx = Transaction()
+                                            tx.disablesAnimations = true
+                                            withTransaction(tx) {
+                                                commitChannelSwipeSynchronously(targetCh)
+                                                swipeOffsetX = 0
+                                                isSettlingSwipe = false
+                                            }
                                         }
                                     } else {
                                         withAnimation(.easeOut(duration: 0.18)) { swipeOffsetX = 0 }
@@ -272,10 +277,13 @@ struct PlayerScreenView: View {
                         Spacer()
                     }
 
-                    // Landscape video fullscreen pill button
+                    // Landscape video fullscreen pill button (positioned right below the horizontal video frame, matching Android MainActivity.layoutFullScreenButton)
                     if player.isLandscapeVideo && !isFullscreen {
+                        let vw = max(player.videoSize.width, 1)
+                        let vh = max(player.videoSize.height, 1)
+                        let renderedH = min(geo.size.height, geo.size.width * (vh / vw))
+                        let btnTop = (geo.size.height + renderedH) / 2 + 4
                         VStack {
-                            Spacer()
                             Button { toggleFullscreen(true) } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -284,13 +292,16 @@ struct PlayerScreenView: View {
                                         .font(.system(size: 12))
                                 }
                                 .foregroundColor(RFTheme.text)
-                                .padding(.horizontal, 10)
+                                .padding(.horizontal, 8)
                                 .frame(minWidth: 64, minHeight: 28, maxHeight: 28)
                                 .background(Color.white.opacity(0.20))
                                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.20), lineWidth: 1))
                                 .cornerRadius(14)
+                                .frame(width: 88, height: 48)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.bottom, 210)
+                            .padding(.top, max(0, min(geo.size.height - 140, btnTop)))
+                            Spacer()
                         }
                     }
 
@@ -484,23 +495,6 @@ struct PlayerScreenView: View {
                     .font(.system(size: 26))
                     .foregroundColor(isFav ? RFTheme.gold : RFTheme.text)
                     .frame(width: 50, height: 48)
-            }
-            // Picture-in-Picture (小窗播放)
-            if player.canUsePip {
-                Button {
-                    if !player.startPip() {
-                        app.showToast("当前视频尚未就绪，暂无法开启小窗")
-                    }
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: "pip.enter")
-                            .font(.system(size: 16, weight: .semibold))
-                        Text("小窗")
-                            .font(.system(size: 10))
-                    }
-                    .foregroundColor(RFTheme.text)
-                    .frame(width: 50, height: 48)
-                }
             }
         }
     }
@@ -992,9 +986,31 @@ struct PlayerScreenView: View {
 
     private func switchChannel(_ idx: Int) {
         guard idx != channelIndex, (0...2).contains(idx) else { return }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            commitChannelSwipeSynchronously(idx)
+        }
+    }
+
+    private func commitChannelSwipeSynchronously(_ idx: Int) {
+        guard idx != channelIndex, (0...2).contains(idx) else { return }
         PreloadManager.shared.clear()
+        deck.standby.loadTask?.cancel()
+        deck.standby.cleanupPlayback()
+        player.prepareForTransition()
         channelIndex = idx
         RedfruitStore.shared.homeChannelIndex = idx
+        if let list = feedDramas[idx], !list.isEmpty {
+            let pos = min(feedIndex[idx] ?? 0, list.count - 1)
+            currentDrama = list[pos]
+            currentDetail = nil
+            detailError = nil
+        } else {
+            currentDrama = nil
+            currentDetail = nil
+            detailError = nil
+        }
         Task { await ensureFeedLoaded(for: idx) }
     }
 
