@@ -270,19 +270,21 @@ enum ByteUtils {
         defer { deflateEnd(&stream) }
         var output = [UInt8]()
         var chunk = [UInt8](repeating: 0, count: 8192)
+        let chunkSize = chunk.count
         input.withUnsafeBytes { inBuf in
             stream.next_in = UnsafeMutablePointer(mutating: inBuf.bindMemory(to: Bytef.self).baseAddress)
             stream.avail_in = uInt(input.count)
             var status: Int32 = Z_OK
             while status == Z_OK {
+                var produced = 0
                 chunk.withUnsafeMutableBytes { outBuf in
                     stream.next_out = outBuf.bindMemory(to: Bytef.self).baseAddress
-                    stream.avail_out = uInt(chunk.count)
+                    stream.avail_out = uInt(chunkSize)
                     status = zlib.deflate(&stream, Z_FINISH)
-                    let produced = chunk.count - Int(stream.avail_out)
-                    if produced > 0 {
-                        output.append(contentsOf: chunk[0..<produced])
-                    }
+                    produced = chunkSize - Int(stream.avail_out)
+                }
+                if produced > 0 {
+                    output.append(contentsOf: chunk[0..<produced])
                 }
             }
         }
@@ -307,6 +309,7 @@ enum ByteUtils {
         defer { inflateEnd(&stream) }
         var output = [UInt8]()
         var chunk = [UInt8](repeating: 0, count: 16384)
+        let chunkSize = chunk.count
         var finalStatus: Int32 = Z_OK
         try input.withUnsafeBytes { inBuf in
             stream.next_in = UnsafeMutablePointer(mutating: inBuf.bindMemory(to: Bytef.self).baseAddress)
@@ -315,9 +318,9 @@ enum ByteUtils {
                 var produced = 0
                 chunk.withUnsafeMutableBytes { outBuf in
                     stream.next_out = outBuf.bindMemory(to: Bytef.self).baseAddress
-                    stream.avail_out = uInt(chunk.count)
+                    stream.avail_out = uInt(chunkSize)
                     finalStatus = zlib.inflate(&stream, Z_NO_FLUSH)
-                    produced = chunk.count - Int(stream.avail_out)
+                    produced = chunkSize - Int(stream.avail_out)
                 }
                 if produced > 0 {
                     if output.count + produced > maxOutput {
