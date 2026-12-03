@@ -41,8 +41,8 @@ final class PlayerPlayback {
             decoded[i] = UInt8(truncatingIfNeeded: (previous[i % 2] ^ current) - 21 - count)
             previous[i % 2] = current
         }
-        guard let padChar = UnicodeScalar(decoded[0]).map(String.init),
-              let keyLength = Int(padChar, radix: 36) else {
+        let padChar = String(UnicodeScalar(decoded[0]))
+        guard let keyLength = Int(padChar, radix: 36) else {
             throw NSError(domain: "PlayerPlayback", code: 4, userInfo: [NSLocalizedDescriptionKey: "媒体密钥填充无效"])
         }
         let key = ByteUtils.str(ByteUtils.slice(decoded, 1, 33))

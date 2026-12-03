@@ -37,8 +37,8 @@ enum WebMedia {
         }
         if second { swapPairs(&data) }
 
-        guard let padChar = UnicodeScalar(data[0]).map(String.init),
-              let padding = Int(padChar, radix: 36) else {
+        let padChar = String(UnicodeScalar(data[0]))
+        guard let padding = Int(padChar, radix: 36) else {
             throw NSError(domain: "WebMedia", code: 4, userInfo: [NSLocalizedDescriptionKey: "Web 密钥填充无效"])
         }
         let length = n - padding - 1

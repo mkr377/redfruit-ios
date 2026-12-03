@@ -165,7 +165,7 @@ struct PlayerScreenView: View {
                                 }
                                 .foregroundColor(RFTheme.text)
                                 .padding(.horizontal, 10)
-                                .frame(minWidth: 64, height: 28)
+                                .frame(minWidth: 64, minHeight: 28, maxHeight: 28)
                                 .background(Color.white.opacity(0.20))
                                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.20), lineWidth: 1))
                                 .cornerRadius(14)
