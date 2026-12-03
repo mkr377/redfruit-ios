@@ -363,15 +363,17 @@ struct PlayerScreenView: View {
                             .padding(.bottom, isSeriesMode ? max(geo.safeAreaInsets.bottom, 8) : 0)
                     }
 
-                    // Floating Speed / Quality Popup
+                    // Floating Speed / Quality Popup (positioned directly above each corresponding button)
                     if showSpeedPopup || showQualityPopup {
+                        let railBottom: CGFloat = isSeriesMode ? 110 : 100
+                        let popupBottom: CGFloat = showSpeedPopup ? (railBottom + 166) : (railBottom + 112)
                         VStack {
                             Spacer()
                             HStack {
                                 Spacer()
                                 choicePopupBar
                                     .padding(.trailing, 12)
-                                    .padding(.bottom, 180)
+                                    .padding(.bottom, popupBottom)
                             }
                         }
                         .transition(.opacity)
