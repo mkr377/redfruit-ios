@@ -38,6 +38,8 @@ struct PlayerScreenView: View {
     @State private var dragSeekFraction: Double = 0
     @State private var seekThumbImage: UIImage? = nil
     @State private var seekThumbTask: Task<Void, Never>? = nil
+    @State private var latestSeekSec: Double = -1
+    @State private var lastDecodedSeekSec: Double = -1
     @State private var swipeOffsetY: CGFloat = 0
     @State private var swipeOffsetX: CGFloat = 0
     @State private var isSettlingSwipe: Bool = false
@@ -57,28 +59,61 @@ struct PlayerScreenView: View {
             ZStack {
                 RFTheme.bg.ignoresSafeArea()
 
-                // Video Surface + Sliding Adjacent Prewarmed Player (Android-style 1:1 follow + seamless swap)
+                // Dual persistent AVPlayerSurfaceViews (never destroyed/rebuilt on swap -> zero-frame black flash)
                 ZStack {
-                    AVPlayerSurfaceView(controller: deck.active)
-                        .id(deck.useSecondAsActive ? "p2" : "p1")
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .offset(x: swipeOffsetX, y: swipeOffsetY)
+                    let dragDir = swipeOffsetY < 0 ? 1 : -1
+                    let draggingNext = swipeOffsetY != 0 && dragDir > 0
+                    let nextPreview = draggingNext ? adjacentPreviewInfo(direction: 1) : nil
+                    let standbyReadyForNext = nextPreview.map {
+                        deck.standbyMatches(seriesId: $0.seriesId, vid: $0.vid, checkVid: isSeriesMode)
+                    } ?? false
 
-                    if swipeOffsetY != 0 {
-                        let dir = swipeOffsetY < 0 ? 1 : -1
-                        if let preview = adjacentPreviewInfo(direction: dir) {
-                            swipePreviewPage(
+                    // Background fallback preview when swiping down or when standby hasn't decoded yet
+                    if swipeOffsetY != 0, let preview = adjacentPreviewInfo(direction: dragDir) {
+                        if !(dragDir > 0 && standbyReadyForNext && deck.standby.isReadyToPlay) {
+                            swipeFallbackPreviewPage(
                                 seriesId: preview.seriesId,
                                 vid: preview.vid,
-                                cover: preview.cover,
                                 title: preview.title,
                                 subtitle: preview.subtitle,
-                                size: geo.size,
-                                useStandbyPlayer: dir > 0
+                                size: geo.size
                             )
-                            .offset(y: swipeOffsetY + (dir > 0 ? geo.size.height : -geo.size.height))
+                            .offset(y: swipeOffsetY + (dragDir > 0 ? geo.size.height : -geo.size.height))
                         }
-                    } else if swipeOffsetX != 0 && !isSeriesMode && !isFullscreen {
+                    }
+
+                    // Persistent slot 1
+                    let s1Active = !deck.useSecondAsActive
+                    let s1Visible = s1Active || (draggingNext && standbyReadyForNext && deck.standby.isReadyToPlay)
+                    AVPlayerSurfaceView(controller: deck.first)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .offset(
+                            x: s1Active ? swipeOffsetX : 0,
+                            y: s1Active ? swipeOffsetY : (draggingNext && standbyReadyForNext ? swipeOffsetY + geo.size.height : geo.size.height * 2)
+                        )
+                        .opacity(s1Visible ? 1 : 0)
+                        .zIndex(s1Active ? 1 : 0)
+
+                    // Persistent slot 2
+                    let s2Active = deck.useSecondAsActive
+                    let s2Visible = s2Active || (draggingNext && standbyReadyForNext && deck.standby.isReadyToPlay)
+                    AVPlayerSurfaceView(controller: deck.second)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .offset(
+                            x: s2Active ? swipeOffsetX : 0,
+                            y: s2Active ? swipeOffsetY : (draggingNext && standbyReadyForNext ? swipeOffsetY + geo.size.height : geo.size.height * 2)
+                        )
+                        .opacity(s2Visible ? 1 : 0)
+                        .zIndex(s2Active ? 1 : 0)
+
+                    // Overlay metadata on incoming standby video while dragging up
+                    if draggingNext && standbyReadyForNext && deck.standby.isReadyToPlay, let preview = nextPreview {
+                        swipeMetadataOverlay(title: preview.title, subtitle: preview.subtitle, size: geo.size)
+                            .offset(y: swipeOffsetY + geo.size.height)
+                            .zIndex(2)
+                    }
+
+                    if swipeOffsetX != 0 && !isSeriesMode && !isFullscreen {
                         let dir = swipeOffsetX < 0 ? 1 : -1
                         let targetCh = channelIndex + dir
                         if (0..<channels.count).contains(targetCh) {
@@ -90,6 +125,7 @@ struct PlayerScreenView: View {
                             }
                             .frame(width: geo.size.width, height: geo.size.height)
                             .offset(x: swipeOffsetX + (dir > 0 ? geo.size.width : -geo.size.width))
+                            .zIndex(3)
                         }
                     }
                 }
@@ -179,7 +215,7 @@ struct PlayerScreenView: View {
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
                                         let nextInfo = adjacentPreviewInfo(direction: dir)
                                         let canSeamlessSwap = dir > 0 && nextInfo != nil
-                                            && deck.standbyMatches(seriesId: nextInfo!.seriesId, vid: nextInfo!.vid)
+                                            && deck.standbyMatches(seriesId: nextInfo!.seriesId, vid: nextInfo!.vid, checkVid: isSeriesMode)
                                         if !canSeamlessSwap {
                                             player.prepareForTransition()
                                         }
@@ -566,7 +602,7 @@ struct PlayerScreenView: View {
                         player.beginSeek()
                     }
                     let nextFrac = min(max(val.location.x / barW, 0), 1)
-                    if abs(nextFrac - dragSeekFraction) >= 0.02 || seekThumbImage == nil {
+                    if abs(nextFrac - dragSeekFraction) >= 0.005 || seekThumbImage == nil {
                         requestSeekThumbnail(fraction: nextFrac)
                     }
                     dragSeekFraction = nextFrac
@@ -577,6 +613,9 @@ struct PlayerScreenView: View {
                     player.seek(toFraction: finalFrac)
                     isDraggingSeek = false
                     seekThumbTask?.cancel()
+                    seekThumbTask = nil
+                    latestSeekSec = -1
+                    lastDecodedSeekSec = -1
                     seekThumbImage = nil
                 }
         )
@@ -584,12 +623,21 @@ struct PlayerScreenView: View {
 
     private func requestSeekThumbnail(fraction: Double) {
         guard player.durationMs > 0, let asset = player.player.currentItem?.asset else { return }
-        let sec = Double(player.durationMs) / 1000.0 * fraction
-        seekThumbTask?.cancel()
+        latestSeekSec = Double(player.durationMs) / 1000.0 * fraction
+        guard seekThumbTask == nil else { return }
         seekThumbTask = Task {
-            let img = await FirstFrameCache.shared.generateSeekThumbnail(asset: asset, atSeconds: sec)
-            if !Task.isCancelled && isDraggingSeek, let img = img {
-                seekThumbImage = img
+            defer { seekThumbTask = nil }
+            while isDraggingSeek && !Task.isCancelled {
+                let targetSec = latestSeekSec
+                if targetSec < 0 || abs(targetSec - lastDecodedSeekSec) < 0.25 {
+                    try? await Task.sleep(nanoseconds: 35_000_000)
+                    continue
+                }
+                lastDecodedSeekSec = targetSec
+                let img = await FirstFrameCache.shared.generateSeekThumbnail(asset: asset, atSeconds: targetSec)
+                if !Task.isCancelled && isDraggingSeek, let img = img {
+                    seekThumbImage = img
+                }
             }
         }
     }
@@ -754,28 +802,28 @@ struct PlayerScreenView: View {
         }
     }
 
-    private func swipePreviewPage(seriesId: String, vid: String, cover: String, title: String, subtitle: String, size: CGSize, useStandbyPlayer: Bool) -> some View {
-        let hasPrewarmedVideo = useStandbyPlayer && deck.standbyMatches(seriesId: seriesId, vid: vid)
+    private func swipeFallbackPreviewPage(seriesId: String, vid: String, title: String, subtitle: String, size: CGSize) -> some View {
         let firstFrame = FirstFrameCache.shared.cachedImage(seriesId: seriesId, vid: vid)
         return ZStack {
             RFTheme.bg
-            if let frame = firstFrame, (!hasPrewarmedVideo || !deck.standby.isReadyToPlay) {
+            if let frame = firstFrame {
                 Image(uiImage: frame)
                     .resizable()
                     .scaledToFit()
                     .frame(width: size.width, height: size.height)
-            } else if !cover.isEmpty && (!hasPrewarmedVideo || !deck.standby.isReadyToPlay) {
-                RemotePosterImage(url: cover)
-                    .frame(width: size.width, height: size.height)
-                    .opacity(0.35)
-                    .blur(radius: 12)
+            } else {
+                ProgressView()
+                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                    .scaleEffect(1.2)
             }
-            if hasPrewarmedVideo {
-                AVPlayerSurfaceView(controller: deck.standby)
-                    .id(deck.useSecondAsActive ? "sb_p1" : "sb_p2")
-                    .frame(width: size.width, height: size.height)
-                    .opacity(deck.standby.isReadyToPlay ? 1 : 0)
-            }
+            swipeMetadataOverlay(title: title, subtitle: subtitle, size: size)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+    }
+
+    private func swipeMetadataOverlay(title: String, subtitle: String, size: CGSize) -> some View {
+        ZStack {
             RFTheme.scrimBottom
             VStack {
                 Spacer()
@@ -799,7 +847,6 @@ struct PlayerScreenView: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .clipped()
     }
 
     private func introSheetOverlay(drama: Drama, height: CGFloat) -> some View {
@@ -1031,6 +1078,12 @@ struct PlayerScreenView: View {
             fallbackVid = nextEp.vid
             coverUrl = ""
             startMs = 0
+            if let next2 = detail.episodes.first(where: { $0.index > nextEp.index && $0.playable }) {
+                PreloadManager.shared.warm(
+                    state: state, seriesId: detail.seriesId, knownDetail: detail,
+                    episodeIndex: next2.index, fallbackVid: next2.vid, quality: quality
+                )
+            }
         } else {
             let list = feedDramas[channelIndex] ?? []
             let nextIdx = (feedIndex[channelIndex] ?? 0) + 1
@@ -1044,10 +1097,13 @@ struct PlayerScreenView: View {
             coverUrl = nextDrama.cover
             startMs = saved?.positionMs ?? 0
             if nextIdx + 1 < list.count {
-                let afterCover = list[nextIdx + 1].cover
-                if !afterCover.isEmpty {
-                    Task.detached(priority: .utility) { _ = await PosterCache.shared.image(for: afterCover) }
-                }
+                let d2 = list[nextIdx + 1]
+                let saved2 = RedfruitStore.shared.loadProgress(uid: uid, seriesId: d2.seriesId)
+                PreloadManager.shared.warm(
+                    state: state, seriesId: d2.seriesId, knownDetail: nil,
+                    episodeIndex: saved2?.episodeIndex ?? 1, fallbackVid: d2.firstVid,
+                    quality: quality, coverUrl: d2.cover
+                )
             }
         }
 
@@ -1097,7 +1153,7 @@ struct PlayerScreenView: View {
         let preferredQ = RedfruitStore.shared.preferredQuality
 
         // 0. Instant seamless swap if standby AVPlayer already pre-decoded this drama
-        if deck.standbyMatches(seriesId: drama.seriesId, vid: drama.firstVid) {
+        if deck.standbyMatches(seriesId: drama.seriesId, vid: drama.firstVid, checkVid: false) {
             if let hit = PreloadManager.shared.peek(uid: uid, seriesId: drama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
                 currentDetail = hit.detail
                 currentEpisodeIndex = hit.episode.index

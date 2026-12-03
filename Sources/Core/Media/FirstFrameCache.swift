@@ -63,9 +63,9 @@ final class FirstFrameCache {
         await Task.detached(priority: .userInitiated) {
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
-            gen.maximumSize = CGSize(width: 180, height: 320)
-            gen.requestedTimeToleranceBefore = CMTime(seconds: 1.0, preferredTimescale: 600)
-            gen.requestedTimeToleranceAfter = CMTime(seconds: 1.0, preferredTimescale: 600)
+            gen.maximumSize = CGSize(width: 160, height: 284)
+            gen.requestedTimeToleranceBefore = .zero
+            gen.requestedTimeToleranceAfter = .zero
             let time = CMTime(seconds: max(0, sec), preferredTimescale: 600)
             guard let cg = try? gen.copyCGImage(at: time, actualTime: nil) else { return nil }
             return UIImage(cgImage: cg)

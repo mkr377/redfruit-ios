@@ -553,9 +553,13 @@ final class DualPlayerDeck: ObservableObject {
     var active: RedfruitPlayerController { useSecondAsActive ? second : first }
     var standby: RedfruitPlayerController { useSecondAsActive ? first : second }
 
-    func standbyMatches(seriesId: String, vid: String) -> Bool {
+    func standbyMatches(seriesId: String, vid: String, checkVid: Bool = true) -> Bool {
         let sb = standby
-        return sb.currentSeriesId == seriesId && (vid.isEmpty || sb.currentVid == vid)
+        guard !seriesId.isEmpty, sb.currentSeriesId == seriesId else { return false }
+        if checkVid && !vid.isEmpty {
+            return sb.currentVid == vid
+        }
+        return !sb.currentVid.isEmpty
     }
 
     func swapToStandby(speed: Float) {
