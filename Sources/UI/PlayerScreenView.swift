@@ -45,6 +45,7 @@ struct PlayerScreenView: View {
     @State private var isSettlingSwipe: Bool = false
     @State private var detailLoading: Bool = false
     @State private var detailError: String? = nil
+    @State private var transitionCoverImage: UIImage? = nil
 
     // Intro sheet metadata
     @State private var introCreator: CreatorInfo?
@@ -111,6 +112,16 @@ struct PlayerScreenView: View {
                         swipeMetadataOverlay(title: preview.title, subtitle: preview.subtitle, size: geo.size)
                             .offset(y: swipeOffsetY + geo.size.height)
                             .zIndex(2)
+                    }
+
+                    // First-frame curtain while target video is warming after swipe lands (prevents black flash)
+                    if let curtain = transitionCoverImage, swipeOffsetX == 0 && swipeOffsetY == 0 {
+                        Image(uiImage: curtain)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .zIndex(2)
+                            .allowsHitTesting(false)
                     }
 
                     if swipeOffsetX != 0 && !isSeriesMode && !isFullscreen {
@@ -412,6 +423,9 @@ struct PlayerScreenView: View {
                     player.pause()
                 }
             }
+        }
+        .onChange(of: deck.active.isReadyToPlay) { ready in
+            if ready { transitionCoverImage = nil }
         }
     }
 
@@ -1014,10 +1028,17 @@ struct PlayerScreenView: View {
         RedfruitStore.shared.homeChannelIndex = idx
         if let list = feedDramas[idx], !list.isEmpty {
             let pos = min(feedIndex[idx] ?? 0, list.count - 1)
-            currentDrama = list[pos]
+            let d = list[pos]
+            let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
+            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: d.seriesId)
+            let targetVid = saved?.vid.isEmpty == false ? saved!.vid : d.firstVid
+            transitionCoverImage = FirstFrameCache.shared.cachedImage(seriesId: d.seriesId, vid: targetVid)
+                ?? FirstFrameCache.shared.cachedImage(seriesId: d.seriesId, vid: d.firstVid)
+            currentDrama = d
             currentDetail = nil
             detailError = nil
         } else {
+            transitionCoverImage = nil
             currentDrama = nil
             currentDetail = nil
             detailError = nil
@@ -1306,6 +1327,7 @@ struct PlayerScreenView: View {
             let preferredQ = RedfruitStore.shared.preferredQuality
 
             if direction > 0 && deck.standbyMatches(seriesId: nextDrama.seriesId, vid: nextDrama.firstVid, checkVid: false) {
+                transitionCoverImage = nil
                 if let hit = PreloadManager.shared.peek(uid: uid, seriesId: nextDrama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
                     currentDetail = hit.detail
                     currentEpisodeIndex = hit.episode.index
@@ -1317,6 +1339,9 @@ struct PlayerScreenView: View {
                 warmNextPreload()
             } else {
                 currentEpisodeIndex = targetIndex
+                let targetVid = saved?.vid.isEmpty == false ? saved!.vid : nextDrama.firstVid
+                transitionCoverImage = FirstFrameCache.shared.cachedImage(seriesId: nextDrama.seriesId, vid: targetVid)
+                    ?? FirstFrameCache.shared.cachedImage(seriesId: nextDrama.seriesId, vid: nextDrama.firstVid)
                 player.prepareForTransition()
                 Task { await openSeriesDrama(nextDrama, wantedEp: nil) }
             }
