@@ -170,7 +170,7 @@ struct LibraryTabView: View {
             LazyVStack(spacing: 0) {
                 ForEach(Array(historyRows.enumerated()), id: \.element.id) { idx, row in
                     Button {
-                        let d = Drama(seriesId: row.seriesId, title: row.title, cover: row.cover, episodeCount: row.episodeCount)
+                        let d = Drama(seriesId: row.seriesId, title: row.title, cover: row.cover, episodeCount: row.episodeCount, firstVid: row.vid)
                         app.openSeries(d, startEpisode: row.episodeIndex)
                     } label: {
                         HStack(alignment: .top, spacing: 12) {
@@ -208,7 +208,7 @@ struct LibraryTabView: View {
             LazyVGrid(columns: gridColumns, spacing: 12) {
                 ForEach(Array(favoriteRows.enumerated()), id: \.element.id) { idx, row in
                     Button {
-                        let d = Drama(seriesId: row.seriesId, title: row.title, cover: row.cover, episodeCount: row.episodeCount)
+                        let d = Drama(seriesId: row.seriesId, title: row.title, cover: row.cover, episodeCount: row.episodeCount, firstVid: row.vid)
                         app.openSeries(d, startEpisode: row.episodeIndex)
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {

@@ -37,6 +37,9 @@ struct PlayerScreenView: View {
     @State private var dragSeekFraction: Double = 0
     @State private var swipeOffsetY: CGFloat = 0
     @State private var swipeOffsetX: CGFloat = 0
+    @State private var isSettlingSwipe: Bool = false
+    @State private var detailLoading: Bool = false
+    @State private var detailError: String? = nil
 
     // Intro sheet metadata
     @State private var introCreator: CreatorInfo?
@@ -51,10 +54,39 @@ struct PlayerScreenView: View {
             ZStack {
                 RFTheme.bg.ignoresSafeArea()
 
-                // Video Surface
-                AVPlayerSurfaceView(controller: player)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .offset(x: swipeOffsetX, y: swipeOffsetY)
+                // Video Surface + Sliding Adjacent Preview (Android-style 1:1 follow + transition)
+                ZStack {
+                    AVPlayerSurfaceView(controller: player)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .offset(x: swipeOffsetX, y: swipeOffsetY)
+
+                    if swipeOffsetY != 0 {
+                        let dir = swipeOffsetY < 0 ? 1 : -1
+                        if let preview = adjacentPreviewInfo(direction: dir) {
+                            swipePreviewPage(
+                                cover: preview.cover,
+                                title: preview.title,
+                                subtitle: preview.subtitle,
+                                size: geo.size
+                            )
+                            .offset(y: swipeOffsetY + (dir > 0 ? geo.size.height : -geo.size.height))
+                        }
+                    } else if swipeOffsetX != 0 && !isSeriesMode && !isFullscreen {
+                        let dir = swipeOffsetX < 0 ? 1 : -1
+                        let targetCh = channelIndex + dir
+                        if (0..<channels.count).contains(targetCh) {
+                            ZStack {
+                                RFTheme.bg
+                                Text(channels[targetCh].name)
+                                    .font(.system(size: 22, weight: .bold))
+                                    .foregroundColor(.white.opacity(0.85))
+                            }
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .offset(x: swipeOffsetX + (dir > 0 ? geo.size.width : -geo.size.width))
+                        }
+                    }
+                }
+                .clipped()
 
                 // Gesture Layer (Tap play/pause, vertical/horizontal swipe, pinch clean-screen)
                 Color.clear
@@ -79,37 +111,77 @@ struct PlayerScreenView: View {
                             }
                     )
                     .simultaneousGesture(
-                        DragGesture(minimumDistance: 16)
+                        DragGesture(minimumDistance: 12)
                             .onChanged { val in
-                                guard !showEpisodeSheet && !showIntroSheet && !isDraggingSeek else { return }
+                                guard !showEpisodeSheet && !showIntroSheet && !isDraggingSeek && !isSettlingSwipe else { return }
                                 // Exclude bottom 56pt for progress bar
                                 if val.startLocation.y > geo.size.height - 56 { return }
                                 let dx = val.translation.width
                                 let dy = val.translation.height
                                 if !isSeriesMode && !isFullscreen && abs(dx) > abs(dy) {
-                                    let canMove = (dx < 0 && channelIndex < 2) || (dx > 0 && channelIndex > 0)
-                                    swipeOffsetX = canMove ? dx * 0.45 : dx * 0.15
+                                    let dir = dx < 0 ? 1 : -1
+                                    let canMove = (dir > 0 && channelIndex < channels.count - 1) || (dir < 0 && channelIndex > 0)
+                                    let clamped = max(-geo.size.width, min(geo.size.width, dx))
+                                    swipeOffsetX = canMove ? clamped : clamped * 0.22
                                     swipeOffsetY = 0
                                 } else {
-                                    swipeOffsetY = dy * 0.45
+                                    let dir = dy < 0 ? 1 : -1
+                                    let canMove = adjacentPreviewInfo(direction: dir) != nil
+                                    let clamped = max(-geo.size.height, min(geo.size.height, dy))
+                                    swipeOffsetY = canMove ? clamped : clamped * 0.22
                                     swipeOffsetX = 0
                                 }
                             }
                             .onEnded { val in
-                                guard !showEpisodeSheet && !showIntroSheet && !isDraggingSeek else { return }
+                                guard !showEpisodeSheet && !showIntroSheet && !isDraggingSeek && !isSettlingSwipe else { return }
                                 let dx = val.translation.width
                                 let dy = val.translation.height
                                 let vx = val.predictedEndTranslation.width - dx
                                 let vy = val.predictedEndTranslation.height - dy
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    swipeOffsetX = 0
-                                    swipeOffsetY = 0
+
+                                if swipeOffsetX != 0 && !isSeriesMode && !isFullscreen {
+                                    let dir = dx < 0 ? 1 : -1
+                                    let targetCh = channelIndex + dir
+                                    let canMove = (0..<channels.count).contains(targetCh)
+                                    let commit = canMove && (abs(dx) > 42 || (abs(dx) > 14 && abs(vx) > 200))
+                                    if commit {
+                                        isSettlingSwipe = true
+                                        withAnimation(.easeOut(duration: 0.20)) {
+                                            swipeOffsetX = dir > 0 ? -geo.size.width : geo.size.width
+                                        }
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                                            swipeOffsetX = 0
+                                            isSettlingSwipe = false
+                                            switchChannel(targetCh)
+                                        }
+                                    } else {
+                                        withAnimation(.easeOut(duration: 0.18)) { swipeOffsetX = 0 }
+                                    }
+                                    return
                                 }
-                                if !isSeriesMode && !isFullscreen && abs(dx) > abs(dy) && (abs(dx) > 42 || (abs(dx) > 14 && abs(vx) > 200)) {
-                                    if dx < 0 && channelIndex < 2 { switchChannel(channelIndex + 1) }
-                                    else if dx > 0 && channelIndex > 0 { switchChannel(channelIndex - 1) }
-                                } else if abs(dy) > 42 || (abs(dy) > 14 && abs(vy) > 200) {
-                                    if dy < 0 { stepForward() } else { stepBackward() }
+
+                                let dir = dy < 0 ? 1 : -1
+                                let canMove = adjacentPreviewInfo(direction: dir) != nil
+                                let commit = abs(dy) > 42 || (abs(dy) > 14 && abs(vy) > 200)
+                                if commit && canMove {
+                                    isSettlingSwipe = true
+                                    player.pause()
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        swipeOffsetY = dir > 0 ? -geo.size.height : geo.size.height
+                                    }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                                        swipeOffsetY = 0
+                                        isSettlingSwipe = false
+                                        if dir > 0 { stepForward() } else { stepBackward() }
+                                    }
+                                } else {
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        swipeOffsetY = 0
+                                        swipeOffsetX = 0
+                                    }
+                                    if commit && !canMove {
+                                        if dir > 0 { stepForward() } else { stepBackward() }
+                                    }
                                 }
                             }
                     )
@@ -188,6 +260,7 @@ struct PlayerScreenView: View {
                                 .padding(.bottom, isSeriesMode ? 110 : 100)
                         }
                     }
+                    .offset(x: swipeOffsetX, y: swipeOffsetY)
 
                     // Bottom info block (Title, Meta, Pill)
                     VStack {
@@ -200,6 +273,7 @@ struct PlayerScreenView: View {
                             Spacer(minLength: 0)
                         }
                     }
+                    .offset(x: swipeOffsetX, y: swipeOffsetY)
 
                     // Bottom Progress Bar (Docked 1pt line on Home, expanded on Series/Fullscreen)
                     VStack {
@@ -223,9 +297,9 @@ struct PlayerScreenView: View {
                     }
                 }
 
-                // Episode Bottom Sheet (5-column grid)
-                if showEpisodeSheet, let detail = currentDetail {
-                    episodeSheetOverlay(detail: detail, height: geo.size.height * (isFullscreen ? 0.80 : 0.55))
+                // Episode Bottom Sheet (5-column grid; always opens even while detail is loading)
+                if showEpisodeSheet {
+                    episodeSheetOverlay(height: geo.size.height * (isFullscreen ? 0.80 : 0.55))
                 }
 
                 // Intro Bottom Sheet (65% height)
@@ -393,6 +467,9 @@ struct PlayerScreenView: View {
                     if isSeriesMode {
                         player.pause()
                         showEpisodeSheet = true
+                        if currentDetail == nil, let d = currentDrama {
+                            Task { await ensureCurrentDetailLoaded(for: d) }
+                        }
                     } else {
                         player.pause()
                         app.openSeries(drama, startEpisode: currentEpisodeIndex)
@@ -503,7 +580,7 @@ struct PlayerScreenView: View {
         .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
     }
 
-    private func episodeSheetOverlay(detail: Detail, height: CGFloat) -> some View {
+    private func episodeSheetOverlay(height: CGFloat) -> some View {
         ZStack(alignment: .bottom) {
             Color.black.opacity(0.60)
                 .ignoresSafeArea()
@@ -512,32 +589,84 @@ struct PlayerScreenView: View {
                     player.resume()
                 }
             VStack(alignment: .leading, spacing: 10) {
-                Text("\(detail.title) · 共 \(detail.episodeCount) 集")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(RFTheme.text)
-                ScrollView {
-                    let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 5)
-                    LazyVGrid(columns: cols, spacing: 8) {
-                        ForEach(detail.episodes) { ep in
-                            let isCurrent = ep.index == currentEpisodeIndex
-                            Button {
-                                guard ep.playable else { return }
-                                showEpisodeSheet = false
-                                currentEpisodeIndex = ep.index
-                                player.loadEpisode(seriesId: detail.seriesId, episode: ep, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
-                            } label: {
-                                Text("\(ep.index)")
-                                    .font(.system(size: 14, weight: isCurrent ? .bold : .regular))
-                                    .foregroundColor(isCurrent ? RFTheme.epSelectedText : RFTheme.text)
-                                    .frame(maxWidth: .infinity, minHeight: 46)
-                                    .background(isCurrent ? RFTheme.epSelectedBg : RFTheme.panelUp)
-                                    .cornerRadius(8)
-                                    .opacity(ep.playable ? 1.0 : 0.35)
-                            }
-                            .disabled(!ep.playable)
-                        }
+                let sheetTitle = currentDetail?.title.isEmpty == false ? currentDetail!.title : (currentDrama?.title ?? "选集")
+                let totalCnt = max(currentDetail?.episodeCount ?? 0, currentDrama?.episodeCount ?? 0)
+                HStack {
+                    Text(totalCnt > 0 ? "\(sheetTitle) · 共 \(totalCnt) 集" : sheetTitle)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(RFTheme.text)
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        showEpisodeSheet = false
+                        player.resume()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(RFTheme.textDim)
+                            .frame(width: 30, height: 30)
                     }
-                    .padding(.bottom, 20)
+                }
+
+                if let detail = currentDetail, !detail.episodes.isEmpty {
+                    ScrollView {
+                        let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 5)
+                        LazyVGrid(columns: cols, spacing: 8) {
+                            ForEach(detail.episodes) { ep in
+                                let isCurrent = ep.index == currentEpisodeIndex
+                                Button {
+                                    guard ep.playable else { return }
+                                    showEpisodeSheet = false
+                                    currentEpisodeIndex = ep.index
+                                    player.loadEpisode(seriesId: detail.seriesId, episode: ep, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
+                                    warmNextPreload()
+                                } label: {
+                                    Text("\(ep.index)")
+                                        .font(.system(size: 14, weight: isCurrent ? .bold : .regular))
+                                        .foregroundColor(isCurrent ? RFTheme.epSelectedText : RFTheme.text)
+                                        .frame(maxWidth: .infinity, minHeight: 46)
+                                        .background(isCurrent ? RFTheme.epSelectedBg : RFTheme.panelUp)
+                                        .cornerRadius(8)
+                                        .opacity(ep.playable ? 1.0 : 0.35)
+                                }
+                                .disabled(!ep.playable)
+                            }
+                        }
+                        .padding(.bottom, 20)
+                    }
+                } else if detailLoading {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        VStack(spacing: 10) {
+                            ProgressView().tint(.white)
+                            Text("正在加载选集列表…")
+                                .font(.system(size: 13))
+                                .foregroundColor(RFTheme.textDim)
+                        }
+                        Spacer()
+                    }
+                    Spacer()
+                } else {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            if let d = currentDrama {
+                                Task { await ensureCurrentDetailLoaded(for: d) }
+                            }
+                        } label: {
+                            Text("\(detailError ?? "选集列表暂不可用") · 点击重试")
+                                .font(.system(size: 13))
+                                .foregroundColor(RFTheme.textDim)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(RFTheme.panelUp)
+                                .cornerRadius(10)
+                        }
+                        Spacer()
+                    }
+                    Spacer()
                 }
             }
             .padding(.horizontal, 16)
@@ -547,6 +676,60 @@ struct PlayerScreenView: View {
             .background(RFTheme.sheetBg)
             .clipShape(RoundedCornerShape(radius: 18, corners: [.topLeft, .topRight]))
         }
+    }
+
+    private func adjacentPreviewInfo(direction: Int) -> (cover: String, title: String, subtitle: String)? {
+        if isSeriesMode {
+            guard let detail = currentDetail else { return nil }
+            let targetEp = direction > 0
+                ? detail.episodes.first(where: { $0.index > currentEpisodeIndex && $0.playable })
+                : detail.episodes.last(where: { $0.index < currentEpisodeIndex && $0.playable })
+            guard let ep = targetEp else { return nil }
+            let cover = detail.cover.isEmpty ? (currentDrama?.cover ?? "") : detail.cover
+            return (cover, detail.title, "第 \(ep.index) 集 / 共 \(detail.episodeCount) 集")
+        } else {
+            let list = feedDramas[channelIndex] ?? []
+            let targetIdx = (feedIndex[channelIndex] ?? 0) + direction
+            guard targetIdx >= 0, targetIdx < list.count else { return nil }
+            let d = list[targetIdx]
+            let sub = d.episodeCount > 0 ? (d.heat.isEmpty ? "共 \(d.episodeCount) 集" : "共 \(d.episodeCount) 集 · 热度 \(d.heat)") : d.heat
+            return (d.cover, d.title, sub)
+        }
+    }
+
+    private func swipePreviewPage(cover: String, title: String, subtitle: String, size: CGSize) -> some View {
+        ZStack {
+            RFTheme.bg
+            if !cover.isEmpty {
+                RemotePosterImage(url: cover)
+                    .frame(width: size.width, height: size.height)
+                    .opacity(0.45)
+                    .blur(radius: 10)
+            }
+            RFTheme.scrimBottom
+            VStack {
+                Spacer()
+                HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title)
+                            .font(.system(size: 19, weight: .bold))
+                            .foregroundColor(RFTheme.text)
+                            .lineLimit(2)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 13))
+                                .foregroundColor(RFTheme.textDim)
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 62)
+                    .padding(.bottom, isSeriesMode ? 88 : 66)
+                    Spacer()
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
     }
 
     private func introSheetOverlay(drama: Drama, height: CGFloat) -> some View {
@@ -677,6 +860,7 @@ struct PlayerScreenView: View {
 
     private func switchChannel(_ idx: Int) {
         guard idx != channelIndex, (0...2).contains(idx) else { return }
+        PreloadManager.shared.clear()
         channelIndex = idx
         RedfruitStore.shared.homeChannelIndex = idx
         Task { await ensureFeedLoaded(for: idx) }
@@ -741,26 +925,127 @@ struct PlayerScreenView: View {
         }
     }
 
-    private func openSeriesDrama(_ drama: Drama, wantedEp: Int?) async {
-        currentDrama = drama
-        let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
-        let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
+    private func ensureCurrentDetailLoaded(for drama: Drama) async {
+        guard !detailLoading else { return }
+        detailLoading = true
+        detailError = nil
+        defer { detailLoading = false }
         do {
             let detail = try await app.cachedDetail(seriesId: drama.seriesId)
+            if currentDrama?.seriesId == drama.seriesId {
+                currentDetail = detail
+            }
+        } catch {
+            detailError = error.localizedDescription
+        }
+    }
+
+    private func warmNextPreload() {
+        let state = app.account
+        let quality = RedfruitStore.shared.preferredQuality
+        if isSeriesMode {
+            guard let detail = currentDetail,
+                  let nextEp = detail.episodes.first(where: { $0.index > currentEpisodeIndex && $0.playable }) else { return }
+            PreloadManager.shared.warm(
+                state: state,
+                seriesId: detail.seriesId,
+                knownDetail: detail,
+                episodeIndex: nextEp.index,
+                fallbackVid: nextEp.vid,
+                quality: quality
+            )
+        } else {
+            let list = feedDramas[channelIndex] ?? []
+            let nextIdx = (feedIndex[channelIndex] ?? 0) + 1
+            if nextIdx < list.count {
+                let nextDrama = list[nextIdx]
+                let uid = state.uid.isEmpty ? "guest" : state.uid
+                let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: nextDrama.seriesId)
+                let epIdx = saved?.episodeIndex ?? 1
+                PreloadManager.shared.warm(
+                    state: state,
+                    seriesId: nextDrama.seriesId,
+                    knownDetail: nil,
+                    episodeIndex: epIdx,
+                    fallbackVid: nextDrama.firstVid,
+                    quality: quality,
+                    coverUrl: nextDrama.cover
+                )
+            }
+            if nextIdx + 1 < list.count {
+                let afterCover = list[nextIdx + 1].cover
+                if !afterCover.isEmpty {
+                    Task.detached(priority: .utility) { _ = await PosterCache.shared.image(for: afterCover) }
+                }
+            }
+        }
+    }
+
+    private func openSeriesDrama(_ drama: Drama, wantedEp: Int?) async {
+        currentDrama = drama
+        currentDetail = nil
+        detailError = nil
+        let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
+        let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
+        let targetIndex = wantedEp ?? saved?.episodeIndex ?? 1
+        let preferredQ = RedfruitStore.shared.preferredQuality
+
+        // 1. Check PreloadManager first for instant handoff
+        if let hit = PreloadManager.shared.peek(uid: uid, seriesId: drama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
+            currentDetail = hit.detail
+            currentEpisodeIndex = hit.episode.index
+            let startMs: Int64 = (saved?.episodeIndex == hit.episode.index && wantedEp == nil) ? (saved?.positionMs ?? 0) : 0
+            player.loadEpisode(
+                seriesId: hit.detail.seriesId,
+                episode: hit.episode,
+                episodeCount: hit.detail.episodeCount,
+                startMs: startMs,
+                autoPlay: isSeriesMode || isTabActive,
+                preloaded: hit
+            )
+            warmNextPreload()
+            return
+        }
+
+        // 2. Normal detail fetch
+        detailLoading = true
+        do {
+            let detail = try await app.cachedDetail(seriesId: drama.seriesId)
+            detailLoading = false
+            if currentDrama?.seriesId != drama.seriesId { return }
             currentDetail = detail
-            let targetIndex = wantedEp ?? saved?.episodeIndex ?? 1
             let ep = PlaybackPolicy.available(detail.episodes, wantedIndex: targetIndex)
-                ?? Episode(index: 1, vid: drama.firstVid)
+                ?? Episode(index: max(1, targetIndex), vid: drama.firstVid)
+            guard !ep.vid.isEmpty else {
+                app.showToast("该剧暂无可播分集")
+                return
+            }
             currentEpisodeIndex = ep.index
             let startMs: Int64 = (saved?.episodeIndex == ep.index && wantedEp == nil) ? (saved?.positionMs ?? 0) : 0
-            player.loadEpisode(seriesId: detail.seriesId, episode: ep, episodeCount: detail.episodeCount, startMs: startMs, autoPlay: isSeriesMode || isTabActive)
+            player.loadEpisode(
+                seriesId: detail.seriesId,
+                episode: ep,
+                episodeCount: detail.episodeCount,
+                startMs: startMs,
+                autoPlay: isSeriesMode || isTabActive
+            )
+            warmNextPreload()
         } catch {
+            detailLoading = false
+            detailError = error.localizedDescription
             if !drama.firstVid.isEmpty {
-                let ep = Episode(index: 1, vid: drama.firstVid)
-                currentEpisodeIndex = 1
-                player.loadEpisode(seriesId: drama.seriesId, episode: ep, episodeCount: max(drama.episodeCount, 1), startMs: 0, autoPlay: isSeriesMode || isTabActive)
+                let ep = Episode(index: max(1, targetIndex), vid: drama.firstVid)
+                currentEpisodeIndex = ep.index
+                player.loadEpisode(
+                    seriesId: drama.seriesId,
+                    episode: ep,
+                    episodeCount: max(drama.episodeCount, 1),
+                    startMs: 0,
+                    autoPlay: isSeriesMode || isTabActive
+                )
+                warmNextPreload()
             } else {
-                app.showToast("剧集详情加载失败")
+                app.showToast("剧集详情加载失败：\(error.localizedDescription)")
             }
         }
     }
@@ -774,6 +1059,7 @@ struct PlayerScreenView: View {
             }
             currentEpisodeIndex = next.index
             player.loadEpisode(seriesId: detail.seriesId, episode: next, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
+            warmNextPreload()
         } else {
             let list = feedDramas[channelIndex] ?? []
             let nextIdx = (feedIndex[channelIndex] ?? 0) + 1
@@ -796,6 +1082,7 @@ struct PlayerScreenView: View {
             }
             currentEpisodeIndex = prev.index
             player.loadEpisode(seriesId: detail.seriesId, episode: prev, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
+            warmNextPreload()
         } else {
             let list = feedDramas[channelIndex] ?? []
             let prevIdx = (feedIndex[channelIndex] ?? 0) - 1
@@ -810,6 +1097,7 @@ struct PlayerScreenView: View {
            let next = detail.episodes.first(where: { $0.index > currentEpisodeIndex && $0.playable }) {
             currentEpisodeIndex = next.index
             player.loadEpisode(seriesId: detail.seriesId, episode: next, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
+            warmNextPreload()
         } else if !isSeriesMode {
             stepForward()
         }

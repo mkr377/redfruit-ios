@@ -344,28 +344,44 @@ final class RedfruitApi {
             "cell_id": "7470092475068071998", "offset": "0"
         ]
         let text = try await callText(state: state, path: "/reading/bookapi/bookmall/cell/change/v", query: q)
-        guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              let data = root["data"] as? [String: Any],
+        guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+            throw NSError(domain: "RedfruitApi", code: -1, userInfo: [NSLocalizedDescriptionKey: "榜单配置解析失败"])
+        }
+        let code = intVal(root["code"]) ?? 0
+        if code != 0 {
+            let msg = strVal(root["message"])
+            throw NSError(domain: "RedfruitApi", code: code, userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "榜单服务异常(\(code))" : msg])
+        }
+        guard let data = root["data"] as? [String: Any],
               let cellView = data["cell_view"] as? [String: Any],
               let selector = cellView["cell_selector"] as? [String: Any],
               let outer = selector["outer_row"] as? [String: Any],
               let items = outer["items"] as? [[String: Any]] else { return [] }
 
         return items.compactMap { catObj in
-            let cid = strVal(catObj["id"])
-            let cname = strVal(catObj["name"])
-            guard !cid.isEmpty && !cname.isEmpty else { return nil }
-            let subItems = ((catObj["sub_row"] as? [String: Any])?["items"] as? [[String: Any]]) ?? (catObj["sub_items"] as? [[String: Any]]) ?? []
+            let cid = firstNonEmpty(strVal(catObj["selector_item_id"]), strVal(catObj["id"]))
+            let cname = firstNonEmpty(strVal(catObj["show_name"]), strVal(catObj["name"]))
+            guard !cid.isEmpty || !cname.isEmpty else { return nil }
+            let subSelector = catObj["sub_cell_selector"] as? [String: Any]
+            let subOuter = subSelector?["outer_row"] as? [String: Any]
+            let subItems = (subOuter?["items"] as? [[String: Any]])
+                ?? ((catObj["sub_row"] as? [String: Any])?["items"] as? [[String: Any]])
+                ?? (catObj["sub_items"] as? [[String: Any]])
+                ?? []
             let subs: [RankSub] = subItems.compactMap { subObj in
-                let sid = strVal(subObj["id"])
-                let sname = strVal(subObj["name"])
-                guard !sid.isEmpty && !sname.isEmpty else { return nil }
-                let panelGroupsRaw = ((subObj["panel"] as? [String: Any])?["groups"] as? [[String: Any]]) ?? []
-                let groups: [RankPanelGroup] = panelGroupsRaw.compactMap { gObj in
-                    let gname = strVal(gObj["name"])
+                let sid = firstNonEmpty(strVal(subObj["selector_item_id"]), strVal(subObj["id"]))
+                let sname = firstNonEmpty(strVal(subObj["show_name"]), strVal(subObj["name"]))
+                guard !sid.isEmpty || !sname.isEmpty else { return nil }
+                let panelSelector = subObj["panel_selector"] as? [String: Any]
+                let innerRows = (panelSelector?["inner_rows"] as? [[String: Any]])
+                    ?? ((subObj["panel"] as? [String: Any])?["groups"] as? [[String: Any]])
+                    ?? []
+                let groups: [RankPanelGroup] = innerRows.compactMap { gObj in
+                    let gname = firstNonEmpty(strVal(gObj["row_name"]), strVal(gObj["name"]))
                     let optsRaw = (gObj["items"] as? [[String: Any]]) ?? []
                     let opts = optsRaw.compactMap { o -> RankPanelOption? in
-                        let oid = strVal(o["id"]), oname = strVal(o["name"])
+                        let oid = firstNonEmpty(strVal(o["selector_item_id"]), strVal(o["id"]))
+                        let oname = firstNonEmpty(strVal(o["show_name"]), strVal(o["name"]))
                         return (!oid.isEmpty && !oname.isEmpty) ? RankPanelOption(id: oid, name: oname) : nil
                     }
                     return opts.isEmpty ? nil : RankPanelGroup(id: strVal(gObj["id"]).isEmpty ? gname : strVal(gObj["id"]), name: gname, options: opts)
@@ -393,15 +409,22 @@ final class RedfruitApi {
             "cell_sub_id": "0",
             "gender": "1",
             "cell_id": "7470092475068071998",
-            "offset": String(offset),
-            "session_id": sessionId,
-            "selected_items": categoryId,
-            "sub_selected_items": subId
+            "offset": String(offset)
         ]
+        if !sessionId.isEmpty { q["session_id"] = sessionId }
+        if !categoryId.isEmpty { q["selected_items"] = categoryId }
+        if !subId.isEmpty { q["sub_selected_items"] = subId }
         if !panelId.isEmpty { q["panel_selected_items"] = panelId }
         let text = try await callText(state: state, path: "/reading/bookapi/bookmall/cell/change/v", query: q)
-        guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              let data = root["data"] as? [String: Any] else {
+        guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+            return RankPage(items: [], nextOffset: offset, hasMore: false, sessionId: sessionId)
+        }
+        let code = intVal(root["code"]) ?? 0
+        if code != 0 {
+            let msg = strVal(root["message"])
+            throw NSError(domain: "RedfruitApi", code: code, userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "榜单请求失败(\(code))" : msg])
+        }
+        guard let data = root["data"] as? [String: Any] else {
             return RankPage(items: [], nextOffset: offset, hasMore: false, sessionId: sessionId)
         }
         let cellView = (data["cell_view"] as? [String: Any]) ?? data
@@ -410,29 +433,54 @@ final class RedfruitApi {
         for (idx, row) in cellData.enumerated() {
             let vArr = (row["video_data"] as? [[String: Any]]) ?? []
             guard let v = vArr.first ?? (row["video_detail"] as? [String: Any]) ?? row as [String: Any]?,
-                  let drama = parseDramaNode(v) else { continue }
-            let statusText = strVal(v["series_status_text"]).isEmpty ? (drama.episodeCount > 0 ? "共\(drama.episodeCount)集" : "") : strVal(v["series_status_text"])
-            let score = strVal(v["score"])
+                  var drama = parseDramaNode(v) else { continue }
+            let intro = firstNonEmpty(drama.intro, strVal(v["video_desc"]))
+            let cover = drama.cover.hasPrefix("http://") ? "https://" + drama.cover.dropFirst(7) : drama.cover
+            var score = strVal(v["score"])
             var tags = [String]()
             if let subList = v["sub_title_list"] as? [[String: Any]] {
                 for s in subList {
                     let dt = intVal(s["data_type"]) ?? 0
-                    let t = strVal(s["text"])
+                    let t = firstNonEmpty(strVal(s["content"]), strVal(s["text"]))
                     if dt == 3 && !t.isEmpty { tags.append(t) }
                 }
             }
             var heat = drama.heat
             if let secList = v["secondary_info_list"] as? [[String: Any]] {
                 for s in secList {
-                    let t = strVal(s["text"])
-                    if intVal(s["rec_type"]) == 50 || t.contains("热度") { heat = t; break }
+                    let t = firstNonEmpty(strVal(s["content"]), strVal(s["text"]))
+                    let recType = intVal(s["rec_type"]) ?? -1
+                    if recType == 50 || t.contains("热度") {
+                        if heat.isEmpty { heat = t }
+                    } else if t.contains("分") && score.isEmpty {
+                        score = t.replacingOccurrences(of: "评分", with: "")
+                    }
                 }
             }
+            if heat.isEmpty, let recTextItem = v["rec_text_item"] as? [String: Any] {
+                heat = strVal(recTextItem["RecommendText"])
+            }
+            var statusText = strVal(v["series_status_text"])
+            if statusText.isEmpty {
+                let subTitle = strVal(v["sub_title"])
+                for part in subTitle.split(separator: "·") {
+                    let trimmed = part.trimmingCharacters(in: .whitespaces)
+                    if trimmed.contains("集") { statusText = trimmed; break }
+                }
+            }
+            if statusText.isEmpty && drama.episodeCount > 0 {
+                statusText = "全\(drama.episodeCount)集"
+            }
+            drama = Drama(
+                seriesId: drama.seriesId, title: drama.title, cover: cover, intro: intro,
+                episodeCount: drama.episodeCount, heat: heat, firstVid: drama.firstVid, recommendationId: drama.recommendationId
+            )
             items.append(RankItem(rank: offset + idx + 1, drama: drama, statusText: statusText, score: score, tags: Array(tags.prefix(2)), heat: heat))
         }
-        let nextOff = intVal(data["next_offset"]) ?? (offset + items.count)
-        let hasMore = boolVal(data["has_more"]) ?? (items.count >= 10)
-        return RankPage(items: items, nextOffset: nextOff, hasMore: hasMore, sessionId: strVal(data["session_id"]))
+        let nextOff = intVal(cellView["next_offset"]) ?? intVal(data["next_offset"]) ?? (offset + items.count)
+        let hasMore = boolVal(cellView["has_more"]) ?? boolVal(data["has_more"]) ?? (items.count >= 10)
+        let nextSid = firstNonEmpty(strVal(cellView["session_id"]), strVal(data["session_id"]))
+        return RankPage(items: items, nextOffset: nextOff, hasMore: hasMore, sessionId: nextSid)
     }
 
     // MARK: - Search
@@ -503,28 +551,33 @@ final class RedfruitApi {
         for (sid, val) in data {
             guard let entry = val as? [String: Any],
                   let vdata = (entry["video_data"] as? [String: Any]) ?? entry as [String: Any]? else { continue }
-            let id = strVal(vdata["series_id_str"]).isEmpty ? (strVal(vdata["series_id"]).isEmpty ? sid : strVal(vdata["series_id"])) : strVal(vdata["series_id_str"])
-            let title = strVal(vdata["series_title"]).isEmpty ? strVal(vdata["title"]) : strVal(vdata["series_title"])
-            let cover = strVal(vdata["series_cover"]).isEmpty ? strVal(vdata["thumb_url"]) : strVal(vdata["series_cover"])
-            let intro = strVal(vdata["series_intro"]).isEmpty ? strVal(vdata["abstract"]) : strVal(vdata["series_intro"])
+            let id = firstNonEmpty(strVal(vdata["series_id_str"]), strVal(vdata["series_id"]), sid)
+            let title = firstNonEmpty(strVal(vdata["series_title"]), strVal(vdata["title"]))
+            let cover = firstNonEmpty(strVal(vdata["series_cover"]), strVal(vdata["thumb_url"]))
+            let intro = firstNonEmpty(strVal(vdata["series_intro"]), strVal(vdata["abstract"]))
             let heat = formatHeat(vdata["hot_score"] ?? vdata["read_count"])
-            let cpName = strVal(vdata["copyright_name"]).isEmpty ? strVal(vdata["cp_name"]) : strVal(vdata["copyright_name"])
+            let cpName = firstNonEmpty(strVal(vdata["copyright_name"]), strVal(vdata["cp_name"]))
             let cpId = strVal(vdata["cp_id"])
 
             var episodes = [Episode]()
-            if let vlist = vdata["video_list"] as? [[String: Any]] {
-                for (i, ep) in vlist.enumerated() {
-                    let idx = intVal(ep["vid_index"]) ?? (i + 1)
-                    let vid = strVal(ep["vid"]).isEmpty ? strVal(ep["item_id"]) : strVal(ep["vid"])
-                    let durSec = doubleVal(ep["duration"]) ?? 0
-                    let durMs = durSec > 10000 ? Int64(durSec) : Int64(durSec * 1000)
-                    let playable = !(boolVal(ep["disable_play"]) ?? false) && !vid.isEmpty
-                    episodes.append(Episode(index: idx, vid: vid, title: strVal(ep["title"]), durationMs: durMs, playable: playable))
-                }
-                episodes.sort { $0.index < $1.index }
+            var seenVids = Set<String>()
+            let rawList = (vdata["video_list"] as? [Any]) ?? []
+            for (i, item) in rawList.enumerated() {
+                guard let ep = item as? [String: Any] else { continue }
+                let idx = intVal(ep["vid_index"]) ?? (i + 1)
+                let vid = firstNonEmpty(strVal(ep["vid"]), strVal(ep["item_id"]))
+                guard SessionManager.isValidNumericId(vid), idx >= 1, seenVids.insert(vid).inserted else { continue }
+                let durSec = doubleVal(ep["duration"]) ?? 0
+                let durMs = durSec > 10000 ? Int64(durSec) : Int64(durSec * 1000)
+                let disabled = (intVal(ep["disable_play"]) == 1) || (boolVal(ep["disable_play"]) == true)
+                let epTitle = strVal(ep["title"]).isEmpty ? "第\(idx)集" : strVal(ep["title"])
+                episodes.append(Episode(index: idx, vid: vid, title: epTitle, durationMs: durMs, playable: !disabled))
             }
+            episodes.sort { $0.index < $1.index }
             let epCount = max(intVal(vdata["episode_cnt"]) ?? episodes.count, episodes.count)
-            out[id] = Detail(seriesId: id, title: title, cover: cover, intro: intro, heat: heat, episodeCount: epCount, episodes: episodes, copyrightName: cpName, cpId: cpId)
+            let detail = Detail(seriesId: id, title: title, cover: cover, intro: intro, heat: heat, episodeCount: epCount, episodes: episodes, copyrightName: cpName, cpId: cpId)
+            out[id] = detail
+            if sid != id { out[sid] = detail }
         }
         return out
     }
@@ -882,7 +935,7 @@ final class RedfruitApi {
         let sid = firstNonEmpty(strVal(dict["series_id_str"]), strVal(dict["series_id"]), strVal(dict["book_id"]))
         let title = firstNonEmpty(strVal(dict["series_title"]), strVal(dict["book_name"]), strVal(dict["title"]))
         guard SessionManager.isValidNumericId(sid), !title.isEmpty else { return nil }
-        let cover = firstNonEmpty(strVal(dict["series_cover"]), strVal(dict["thumb_url"]), strVal(dict["cover_url"]))
+        let cover = firstNonEmpty(strVal(dict["series_cover"]), strVal(dict["thumb_url"]), strVal(dict["cover_url"]), strVal(dict["cover"]))
         let intro = firstNonEmpty(strVal(dict["series_intro"]), strVal(dict["abstract"]), strVal(dict["intro"]))
         let epCount = intVal(dict["episode_cnt"]) ?? intVal(dict["total_episode_cnt"]) ?? intVal(dict["serial_count"]) ?? 0
         let heat = formatHeat(dict["hot_score"] ?? dict["read_count"] ?? dict["sub_info"])

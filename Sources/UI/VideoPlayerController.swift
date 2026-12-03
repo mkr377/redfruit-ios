@@ -86,7 +86,14 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         }
     }
 
-    func loadEpisode(seriesId: String, episode: Episode, episodeCount: Int, startMs: Int64 = 0, autoPlay: Bool = true) {
+    func loadEpisode(
+        seriesId: String,
+        episode: Episode,
+        episodeCount: Int,
+        startMs: Int64 = 0,
+        autoPlay: Bool = true,
+        preloaded: PreloadManager.Prepared? = nil
+    ) {
         saveProgress(syncCloud: true)
         loadTask?.cancel()
         cleanupPlayback()
@@ -106,20 +113,34 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         self.currentSource = nil
         self.isError = false
         self.isLoading = true
-        self.statusText = "正在获取片源…"
+        self.statusText = preloaded != nil ? "正在缓冲…" : "正在获取片源…"
         scheduleSpinner()
 
         loadTask = Task { [weak self] in
             guard let self = self else { return }
             let state = AppState.shared.account
-            let sources = await RedfruitApi.sources(state: state, vid: episode.vid, seriesId: seriesId)
+            let preferredQ = RedfruitStore.shared.preferredQuality
+            let uid = state.uid.isEmpty ? "guest" : state.uid
+
+            let hit = preloaded ?? (await PreloadManager.shared.obtainIfStarted(
+                uid: uid, seriesId: seriesId, episodeIndex: episode.index, quality: preferredQ
+            ))
+            if Task.isCancelled { return }
+
+            let sources: [MediaSource]
+            if let h = hit, h.episode.vid == episode.vid, !h.sources.isEmpty {
+                sources = h.sources
+            } else {
+                sources = await RedfruitApi.sources(state: state, vid: episode.vid, seriesId: seriesId)
+            }
             if Task.isCancelled { return }
             self.availableSources = sources
-            guard let chosen = PlaybackPolicy.choose(all: sources, preferred: RedfruitStore.shared.preferredQuality) else {
+            guard let chosen = PlaybackPolicy.choose(all: sources, preferred: preferredQ) else {
                 self.failWith("暂无可用片源，点击重试")
                 return
             }
-            await self.startSource(chosen, seekMs: startMs)
+            let warmedStream = hit?.takeStream(for: chosen)
+            await self.startSource(chosen, seekMs: startMs, prewarmedStream: warmedStream)
         }
     }
 
@@ -143,19 +164,23 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         loadEpisode(seriesId: currentSeriesId, episode: ep, episodeCount: currentEpisodeCount, startMs: currentMs, autoPlay: true)
     }
 
-    private func startSource(_ source: MediaSource, seekMs: Int64) async {
+    private func startSource(_ source: MediaSource, seekMs: Int64, prewarmedStream: MediaStreamSource? = nil) async {
         currentSource = source
         statusText = "正在缓冲 \(source.definition)…"
         readyTimeoutTask?.cancel()
         readyTimeoutTask = nil
         do {
             let stream: MediaStreamSource
-            if source.isWeb {
-                stream = WebDashStream(identity: "\(currentSeriesId)_\(currentVid)", source: source)
+            if let ready = prewarmedStream {
+                stream = ready
             } else {
-                stream = BlockMediaCache(identity: "\(currentSeriesId)_\(currentVid)", source: source, decryptCenc: source.encrypted)
+                if source.isWeb {
+                    stream = WebDashStream(identity: "\(currentSeriesId)_\(currentVid)", source: source)
+                } else {
+                    stream = BlockMediaCache(identity: "\(currentSeriesId)_\(currentVid)", source: source, decryptCenc: source.encrypted)
+                }
+                try await stream.prepare()
             }
-            try await stream.prepare()
             if Task.isCancelled { stream.close(); return }
 
             let loader = RedfruitResourceLoader(source: stream)

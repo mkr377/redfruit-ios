@@ -20,6 +20,8 @@ struct BrowseTabView: View {
     @State private var cellId: String = ""
     @State private var planId: String = ""
     @State private var loading: Bool = false
+    @State private var rankLoading: Bool = false
+    @State private var rankError: String? = nil
 
     // Ranking state
     @State private var rankCategories: [RankCategory] = []
@@ -328,13 +330,27 @@ struct BrowseTabView: View {
                             .padding(.vertical, 8)
                         }
                         .onAppear {
-                            if idx + 3 >= rankItems.count && rankHasMore && !loading {
+                            if idx + 3 >= rankItems.count && rankHasMore && !rankLoading {
                                 Task { await loadRankItems(reset: false) }
                             }
                         }
                     }
-                    if loading {
+                    if rankLoading {
                         ProgressView().tint(.white).padding(16)
+                    } else if let err = rankError, rankItems.isEmpty {
+                        Button("\(err) · 点击重试") {
+                            Task { await loadRanking(reset: true) }
+                        }
+                        .font(.system(size: 13))
+                        .foregroundColor(RFTheme.textDim)
+                        .padding(24)
+                    } else if rankItems.isEmpty {
+                        Button("暂无榜单数据 · 点击刷新") {
+                            Task { await loadRanking(reset: true) }
+                        }
+                        .font(.system(size: 13))
+                        .foregroundColor(RFTheme.textDim)
+                        .padding(24)
                     }
                 }
             }
@@ -422,32 +438,40 @@ struct BrowseTabView: View {
     }
 
     private func loadRanking(reset: Bool) async {
+        rankError = nil
         if rankCategories.isEmpty {
-            loading = true
+            guard !rankLoading else { return }
+            rankLoading = true
             do {
                 let reg = try await RedfruitApi.ensureRegistered(app.account)
                 if reg != app.account { app.account = reg }
                 rankCategories = try await RedfruitApi.rankCategories(state: app.account)
                 selectedCatIdx = 0; selectedSubIdx = 0
+                selectedPanelId = ""; selectedPanelLabel = "总榜"
             } catch {
-                app.showToast("榜单加载失败")
+                rankLoading = false
+                rankError = "榜单加载失败：\(error.localizedDescription)"
+                app.showToast(rankError ?? "榜单加载失败")
+                return
             }
-            loading = false
+            rankLoading = false
         }
         await loadRankItems(reset: reset)
     }
 
     private func loadRankItems(reset: Bool) async {
-        guard selectedCatIdx < rankCategories.count,
-              let sub = currentRankSub, !loading else { return }
-        loading = true
-        defer { loading = false }
+        guard !rankLoading else { return }
+        let catId = selectedCatIdx < rankCategories.count ? rankCategories[selectedCatIdx].id : ""
+        let subId = currentRankSub?.id ?? ""
+        rankLoading = true
+        rankError = nil
+        defer { rankLoading = false }
         if reset { rankItems = []; rankOffset = 0; rankSessionId = "" }
         do {
             let page = try await RedfruitApi.rankList(
                 state: app.account,
-                categoryId: rankCategories[selectedCatIdx].id,
-                subId: sub.id,
+                categoryId: catId,
+                subId: subId,
                 panelId: selectedPanelId,
                 offset: rankOffset,
                 sessionId: rankSessionId
@@ -458,6 +482,7 @@ struct BrowseTabView: View {
             rankHasMore = page.hasMore
             if !page.sessionId.isEmpty { rankSessionId = page.sessionId }
         } catch {
+            rankError = "榜单刷新失败：\(error.localizedDescription)"
             app.showToast("榜单刷新失败")
         }
     }
