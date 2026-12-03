@@ -117,11 +117,21 @@ struct PlayerScreenView: View {
                         let dir = swipeOffsetX < 0 ? 1 : -1
                         let targetCh = channelIndex + dir
                         if (0..<channels.count).contains(targetCh) {
+                            let targetList = feedDramas[targetCh] ?? []
+                            let targetPos = min(feedIndex[targetCh] ?? 0, max(0, targetList.count - 1))
+                            let targetDrama = targetList.isEmpty ? nil : targetList[targetPos]
+                            let cachedFrame = targetDrama.flatMap { FirstFrameCache.shared.cachedImage(seriesId: $0.seriesId, vid: $0.firstVid) }
                             ZStack {
                                 RFTheme.bg
-                                Text(channels[targetCh].name)
-                                    .font(.system(size: 22, weight: .bold))
-                                    .foregroundColor(.white.opacity(0.85))
+                                if let frame = cachedFrame {
+                                    Image(uiImage: frame)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: geo.size.width, height: geo.size.height)
+                                }
+                                ProgressView()
+                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                    .scaleEffect(1.3)
                             }
                             .frame(width: geo.size.width, height: geo.size.height)
                             .offset(x: swipeOffsetX + (dir > 0 ? geo.size.width : -geo.size.width))
@@ -286,8 +296,9 @@ struct PlayerScreenView: View {
                         VStack {
                             Button { toggleFullscreen(true) } label: {
                                 HStack(spacing: 4) {
-                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                        .font(.system(size: 12, weight: .medium))
+                                    FullscreenBracketsIcon()
+                                        .stroke(RFTheme.text, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+                                        .frame(width: 14, height: 14)
                                     Text("全屏")
                                         .font(.system(size: 12))
                                 }
@@ -1386,6 +1397,31 @@ struct PlayerScreenView: View {
         isFullscreen = enable
         app.isFullscreen = enable
         OrientationManager.shared.setLandscape(enable)
+    }
+}
+
+struct FullscreenBracketsIcon: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 24.0
+        let sy = rect.height / 24.0
+        var p = Path()
+        // Top-left: M8,3 H3 V8
+        p.move(to: CGPoint(x: 8 * sx, y: 3 * sy))
+        p.addLine(to: CGPoint(x: 3 * sx, y: 3 * sy))
+        p.addLine(to: CGPoint(x: 3 * sx, y: 8 * sy))
+        // Top-right: M16,3 H21 V8
+        p.move(to: CGPoint(x: 16 * sx, y: 3 * sy))
+        p.addLine(to: CGPoint(x: 21 * sx, y: 3 * sy))
+        p.addLine(to: CGPoint(x: 21 * sx, y: 8 * sy))
+        // Bottom-left: M3,16 V21 H8
+        p.move(to: CGPoint(x: 3 * sx, y: 16 * sy))
+        p.addLine(to: CGPoint(x: 3 * sx, y: 21 * sy))
+        p.addLine(to: CGPoint(x: 8 * sx, y: 21 * sy))
+        // Bottom-right: M16,21 H21 V16
+        p.move(to: CGPoint(x: 16 * sx, y: 21 * sy))
+        p.addLine(to: CGPoint(x: 21 * sx, y: 21 * sy))
+        p.addLine(to: CGPoint(x: 21 * sx, y: 16 * sy))
+        return p
     }
 }
 
