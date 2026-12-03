@@ -83,7 +83,8 @@ struct PlayerScreenView: View {
                                 preferResume: preview.preferResume,
                                 title: preview.title,
                                 subtitle: preview.subtitle,
-                                size: geo.size
+                                size: geo.size,
+                                safeBottom: geo.safeAreaInsets.bottom
                             )
                             .offset(y: swipeOffsetY + (dragDir > 0 ? geo.size.height : -geo.size.height))
                         }
@@ -115,7 +116,7 @@ struct PlayerScreenView: View {
 
                     // Overlay metadata on incoming standby video while dragging up
                     if draggingNext && standbyReadyForNext && deck.standby.isReadyToPlay, let preview = nextPreview {
-                        swipeMetadataOverlay(seriesId: preview.seriesId, title: preview.title, subtitle: preview.subtitle, size: geo.size)
+                        swipeMetadataOverlay(seriesId: preview.seriesId, title: preview.title, subtitle: preview.subtitle, size: geo.size, safeBottom: geo.safeAreaInsets.bottom)
                             .offset(y: swipeOffsetY + geo.size.height)
                             .zIndex(2)
                     }
@@ -160,7 +161,7 @@ struct PlayerScreenView: View {
                                 }
                                 if let d = targetDrama {
                                     let sub = d.episodeCount > 0 ? (d.heat.isEmpty ? "共 \(d.episodeCount) 集" : "共 \(d.episodeCount) 集 · 热度 \(d.heat)") : d.heat
-                                    swipeMetadataOverlay(seriesId: d.seriesId, title: d.title, subtitle: sub, size: geo.size)
+                                    swipeMetadataOverlay(seriesId: d.seriesId, title: d.title, subtitle: sub, size: geo.size, safeBottom: geo.safeAreaInsets.bottom)
                                 }
                             }
                             .frame(width: geo.size.width, height: geo.size.height)
@@ -422,6 +423,7 @@ struct PlayerScreenView: View {
                         progressBarView(width: geo.size.width)
                             .padding(.bottom, isSeriesMode ? max(geo.safeAreaInsets.bottom, 8) : 0)
                     }
+                    .offset(x: swipeOffsetX, y: swipeOffsetY)
 
                     // Floating Speed / Quality Popup (positioned directly above each corresponding button)
                     if showSpeedPopup || showQualityPopup {
@@ -909,7 +911,7 @@ struct PlayerScreenView: View {
         }
     }
 
-    private func swipeFallbackPreviewPage(seriesId: String, vid: String, preferResume: Bool, title: String, subtitle: String, size: CGSize) -> some View {
+    private func swipeFallbackPreviewPage(seriesId: String, vid: String, preferResume: Bool, title: String, subtitle: String, size: CGSize, safeBottom: CGFloat) -> some View {
         let k = "v:\(seriesId):\(vid):\(preferResume)"
         let previewFrame = (dragTargetKey == k) ? dragCachedImage : cachedPreviewImage(seriesId: seriesId, vid: vid, preferResume: preferResume, memoryOnly: true)
         return ZStack {
@@ -924,13 +926,13 @@ struct PlayerScreenView: View {
                     .progressViewStyle(CircularProgressViewStyle(tint: .white))
                     .scaleEffect(1.2)
             }
-            swipeMetadataOverlay(seriesId: seriesId, title: title, subtitle: subtitle, size: size)
+            swipeMetadataOverlay(seriesId: seriesId, title: title, subtitle: subtitle, size: size, safeBottom: safeBottom)
         }
         .frame(width: size.width, height: size.height)
         .clipped()
     }
 
-    private func swipeMetadataOverlay(seriesId: String, title: String, subtitle: String, size: CGSize) -> some View {
+    private func swipeMetadataOverlay(seriesId: String, title: String, subtitle: String, size: CGSize, safeBottom: CGFloat) -> some View {
         let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
         let saved = !isSeriesMode ? RedfruitStore.shared.loadProgress(uid: uid, seriesId: seriesId) : nil
         let progressFrac: CGFloat = {
@@ -938,67 +940,95 @@ struct PlayerScreenView: View {
             return CGFloat(min(1.0, max(0.0, Double(s.positionMs) / Double(s.durationMs))))
         }()
         let isFav = app.favoriteIds.contains(seriesId)
-        let speedVal = RedfruitStore.shared.playbackSpeed
-        let speedLabel = speedVal == Float(Int(speedVal)) ? "\(Int(speedVal)).0×" : String(format: "%.2g×", speedVal)
+        let speedLabel = RFTheme.speedLabel(RedfruitStore.shared.playbackSpeed)
         let qualityLabel = "\(RedfruitStore.shared.preferredQuality)P"
+        let barW = isSeriesMode ? max(1, size.width - 32) : max(1, size.width)
 
-        return ZStack(alignment: .bottom) {
-            RFTheme.scrimBottom
-                .frame(height: 260)
-                .allowsHitTesting(false)
-
-            VStack(spacing: 0) {
+        return ZStack {
+            // Bottom gradient scrim (260pt, exact match with main overlay)
+            VStack {
                 Spacer()
-                HStack(alignment: .bottom, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 6) {
+                RFTheme.scrimBottom.frame(height: 260)
+            }
+
+            // Right action rail (exact match with rightActionRail)
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    VStack(spacing: 6) {
+                        Text(speedLabel)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(RFTheme.text)
+                            .frame(width: 50, height: 48)
+                        Text(qualityLabel)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(RFTheme.text)
+                            .frame(width: 50, height: 48)
+                        Text("★")
+                            .font(.system(size: 26))
+                            .foregroundColor(isFav ? RFTheme.gold : RFTheme.text)
+                            .frame(width: 50, height: 48)
+                    }
+                    .padding(.trailing, 5)
+                    .padding(.bottom, isSeriesMode ? 110 : 100)
+                }
+            }
+
+            // Bottom info block (exact match with bottomInfoBlock)
+            VStack {
+                Spacer()
+                HStack {
+                    VStack(alignment: .leading, spacing: 0) {
                         Text(title)
                             .font(.system(size: 19, weight: .bold))
                             .foregroundColor(RFTheme.text)
                             .lineLimit(2)
+                            .multilineTextAlignment(.leading)
                         if !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.system(size: 13))
                                 .foregroundColor(RFTheme.textDim)
+                                .padding(.top, 6)
                         }
                         Text(isSeriesMode ? "选集" : "观看全集")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13))
                             .foregroundColor(RFTheme.text)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 7)
-                            .background(Color.white.opacity(0.14))
+                            .background(Color.white.opacity(0.20))
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.20), lineWidth: 1))
                             .cornerRadius(16)
-                            .padding(.top, 6)
+                            .padding(.top, 12)
                     }
                     .padding(.leading, 16)
-                    Spacer()
-                    VStack(spacing: 22) {
-                        Text(speedLabel)
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(RFTheme.text)
-                        Text(qualityLabel)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(RFTheme.text)
-                        Image(systemName: isFav ? "star.fill" : "star")
-                            .font(.system(size: 24))
-                            .foregroundColor(isFav ? RFTheme.gold : RFTheme.text)
-                    }
-                    .frame(width: 50)
-                    .padding(.trailing, 5)
-                    .padding(.bottom, 86)
+                    .padding(.trailing, isFullscreen ? 164 : 62)
+                    .padding(.bottom, isSeriesMode ? 48 : 22)
+                    Spacer(minLength: 0)
                 }
-                .padding(.bottom, isSeriesMode ? 44 : 26)
+            }
 
-                // Preview progress bar aligned to resume position
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.22))
-                        .frame(height: 2.5)
-                    Capsule()
-                        .fill(RFTheme.accent)
-                        .frame(width: max(0, (size.width - 32) * progressFrac), height: 2.5)
+            // Bottom progress bar (exact match with progressBarView)
+            VStack {
+                Spacer()
+                ZStack(alignment: .bottomLeading) {
+                    Color.clear.frame(width: barW, height: 56)
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.20))
+                            .frame(width: barW, height: 1.5)
+                        Rectangle()
+                            .fill(RFTheme.accent)
+                            .frame(width: barW * progressFrac, height: 1.5)
+                        Circle()
+                            .fill(RFTheme.accent)
+                            .frame(width: 8, height: 8)
+                            .offset(x: max(0, min(barW - 8, barW * progressFrac - 4)))
+                    }
+                    .padding(.bottom, isSeriesMode ? 8 : 2)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, isSeriesMode ? 24 : 10)
+                .frame(width: barW, height: 56, alignment: .bottomLeading)
+                .padding(.bottom, isSeriesMode ? max(safeBottom, 8) : 0)
             }
         }
         .frame(width: size.width, height: size.height)
