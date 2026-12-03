@@ -101,12 +101,12 @@ final class MetasecVm {
         for i in 0..<n {
             v |= UInt64(raw(p &+ Int64(i))) << UInt64(i * 8)
         }
-        return i64(v)
+        return Self.i64(v)
     }
 
     private func write(_ addr: Int64, _ v: Int64, _ n: Int) throws {
         var p = addr
-        let uv = u64(v)
+        let uv = Self.u64(v)
         for i in 0..<n {
             let q = UInt8((uv >> UInt64(8 * i)) & 0xff)
             if p >= 0x3ec9f0 && p < 0x467560 {
@@ -290,33 +290,54 @@ final class MetasecVm {
         case 6:
             let dst = Int(((x >> 7) & 16) | ((x >> 17) & 15))
             let src = Int(((x >> 27) & 16) | ((x >> 12) & 15))
-            let imm = Int64(((x >> 16) & 0x7fe0) | ((x >> 1) & 0x8000) | ((x >> 6) & 31))
+            let p1: UInt32 = (x >> 16) & 0x7fe0
+            let p2: UInt32 = (x >> 1) & 0x8000
+            let p3: UInt32 = (x >> 6) & 31
+            let imm = Int64(p1 | p2 | p3)
             r[dst] = r[src] ^ imm
 
         case 15:
             let src = Int(((x >> 27) & 16) | ((x >> 22) & 15))
-            let imm = Int64(Int16(truncatingIfNeeded: ((x >> 16) & 0x7c00) | ((x >> 1) & 0x8000) | ((x >> 6) & 1023)))
+            let p1: UInt32 = (x >> 16) & 0x7c00
+            let p2: UInt32 = (x >> 1) & 0x8000
+            let p3: UInt32 = (x >> 6) & 1023
+            let imm = Int64(Int16(truncatingIfNeeded: p1 | p2 | p3))
             r[b] = r[src] &+ imm
 
         case 33:
             let dst = Int(((x >> 12) & 16) | ((x >> 22) & 15))
             let src = Int(((x >> 27) & 16) | ((x >> 17) & 15))
-            let imm = Int64(Int16(truncatingIfNeeded: ((x >> 1) & 0x3e0) | ((x >> 16) & 0x7c00) | ((x >> 6) & 0x8000) | ((x >> 11) & 31)))
+            let p1: UInt32 = (x >> 1) & 0x3e0
+            let p2: UInt32 = (x >> 16) & 0x7c00
+            let p3: UInt32 = (x >> 6) & 0x8000
+            let p4: UInt32 = (x >> 11) & 31
+            let imm = Int64(Int16(truncatingIfNeeded: p1 | p2 | p3 | p4))
             r[dst] = Self.u64(r[src]) < Self.u64(imm) ? 1 : 0
 
         case 48:
-            let imm = Int64(((x >> 1) & 0x7fe0) | ((x >> 6) & 0x8000) | ((x >> 16) & 31))
+            let p1: UInt32 = (x >> 1) & 0x7fe0
+            let p2: UInt32 = (x >> 6) & 0x8000
+            let p3: UInt32 = (x >> 16) & 31
+            let imm = Int64(p1 | p2 | p3)
             r[c] = r[d] | imm
 
         case 52:
             let dst = Int(((x >> 7) & 16) | ((x >> 22) & 15))
-            let imm = Int64(Int16(truncatingIfNeeded: ((x >> 21) & 0x3e0) | ((x << 4) & 0x7c00) | ((x >> 6) & 0x8000) | ((x >> 16) & 31)))
+            let p1: UInt32 = (x >> 21) & 0x3e0
+            let p2: UInt32 = (x << 4) & 0x7c00
+            let p3: UInt32 = (x >> 6) & 0x8000
+            let p4: UInt32 = (x >> 16) & 31
+            let imm = Int64(Int16(truncatingIfNeeded: p1 | p2 | p3 | p4))
             r[dst] = imm << 16
 
         case 53:
             let dst = Int(((x >> 7) & 16) | ((x >> 22) & 15))
             let src = Int(((x >> 27) & 16) | ((x >> 12) & 15))
-            let imm = Int64(((x >> 21) & 0x3e0) | ((x << 4) & 0x7c00) | ((x >> 6) & 0x8000) | ((x >> 16) & 31))
+            let p1: UInt32 = (x >> 21) & 0x3e0
+            let p2: UInt32 = (x << 4) & 0x7c00
+            let p3: UInt32 = (x >> 6) & 0x8000
+            let p4: UInt32 = (x >> 16) & 31
+            let imm = Int64(p1 | p2 | p3 | p4)
             r[dst] = r[src] & imm
 
         case 55:
