@@ -131,7 +131,7 @@ struct PlayerScreenView: View {
                             let targetList = feedDramas[targetCh] ?? []
                             let targetPos = min(feedIndex[targetCh] ?? 0, max(0, targetList.count - 1))
                             let targetDrama = targetList.isEmpty ? nil : targetList[targetPos]
-                            let cachedFrame = targetDrama.flatMap { FirstFrameCache.shared.cachedImage(seriesId: $0.seriesId, vid: $0.firstVid) }
+                            let cachedFrame = targetDrama.flatMap { cachedPreviewImage(for: $0) }
                             ZStack {
                                 RFTheme.bg
                                 if let frame = cachedFrame {
@@ -426,6 +426,9 @@ struct PlayerScreenView: View {
         }
         .onChange(of: deck.active.isReadyToPlay) { ready in
             if ready { transitionCoverImage = nil }
+        }
+        .onChange(of: deck.active.isError) { failed in
+            if failed { transitionCoverImage = nil }
         }
     }
 
@@ -1009,6 +1012,16 @@ struct PlayerScreenView: View {
 
     // MARK: - Actions & Feed Logic
 
+    private func cachedPreviewImage(for drama: Drama) -> UIImage? {
+        let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
+        let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
+        if let sv = saved?.vid, !sv.isEmpty,
+           let img = FirstFrameCache.shared.cachedImage(seriesId: drama.seriesId, vid: sv) {
+            return img
+        }
+        return FirstFrameCache.shared.cachedImage(seriesId: drama.seriesId, vid: drama.firstVid)
+    }
+
     private func switchChannel(_ idx: Int) {
         guard idx != channelIndex, (0...2).contains(idx) else { return }
         var tx = Transaction()
@@ -1029,11 +1042,7 @@ struct PlayerScreenView: View {
         if let list = feedDramas[idx], !list.isEmpty {
             let pos = min(feedIndex[idx] ?? 0, list.count - 1)
             let d = list[pos]
-            let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
-            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: d.seriesId)
-            let targetVid = saved?.vid.isEmpty == false ? saved!.vid : d.firstVid
-            transitionCoverImage = FirstFrameCache.shared.cachedImage(seriesId: d.seriesId, vid: targetVid)
-                ?? FirstFrameCache.shared.cachedImage(seriesId: d.seriesId, vid: d.firstVid)
+            transitionCoverImage = cachedPreviewImage(for: d)
             currentDrama = d
             currentDetail = nil
             detailError = nil
@@ -1339,9 +1348,7 @@ struct PlayerScreenView: View {
                 warmNextPreload()
             } else {
                 currentEpisodeIndex = targetIndex
-                let targetVid = saved?.vid.isEmpty == false ? saved!.vid : nextDrama.firstVid
-                transitionCoverImage = FirstFrameCache.shared.cachedImage(seriesId: nextDrama.seriesId, vid: targetVid)
-                    ?? FirstFrameCache.shared.cachedImage(seriesId: nextDrama.seriesId, vid: nextDrama.firstVid)
+                transitionCoverImage = cachedPreviewImage(for: nextDrama)
                 player.prepareForTransition()
                 Task { await openSeriesDrama(nextDrama, wantedEp: nil) }
             }
