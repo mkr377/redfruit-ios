@@ -291,6 +291,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
                 case .readyToPlay:
                     self.readyTimeoutTask?.cancel(); self.readyTimeoutTask = nil
                     self.isReadyToPlay = true
+                    FirstFrameCache.shared.capture(asset: it.asset, seriesId: self.currentSeriesId, vid: self.currentVid)
                     let dur = it.duration.seconds
                     if dur.isFinite && dur > 0 { self.durationMs = Int64(dur * 1000) }
                     if seekMs > 300 {

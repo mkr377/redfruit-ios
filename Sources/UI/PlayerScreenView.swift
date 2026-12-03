@@ -36,6 +36,8 @@ struct PlayerScreenView: View {
     @State private var showQualityPopup: Bool = false
     @State private var isDraggingSeek: Bool = false
     @State private var dragSeekFraction: Double = 0
+    @State private var seekThumbImage: UIImage? = nil
+    @State private var seekThumbTask: Task<Void, Never>? = nil
     @State private var swipeOffsetY: CGFloat = 0
     @State private var swipeOffsetX: CGFloat = 0
     @State private var isSettlingSwipe: Bool = false
@@ -511,42 +513,85 @@ struct PlayerScreenView: View {
             return min(max(Double(player.currentMs) / Double(player.durationMs), 0), 1)
         }()
         let barW = isSeriesMode ? max(1, width - 32) : max(1, width)
-        return ZStack(alignment: .leading) {
-            Color.clear.frame(height: 28)
-            VStack {
-                Spacer()
-                ZStack(alignment: .leading) {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.20))
-                        .frame(width: barW, height: isDraggingSeek ? 3 : 1.5)
-                    Rectangle()
-                        .fill(RFTheme.accent)
-                        .frame(width: barW * frac, height: isDraggingSeek ? 3 : 1.5)
-                    Circle()
-                        .fill(RFTheme.accent)
-                        .frame(width: isDraggingSeek ? 12 : 8, height: isDraggingSeek ? 12 : 8)
-                        .offset(x: max(0, min(barW - (isDraggingSeek ? 12 : 8), barW * frac - (isDraggingSeek ? 6 : 4))))
+        let previewMs = Int64(Double(max(player.durationMs, 0)) * frac)
+        let thumbCenterX = max(56, min(barW - 56, barW * frac))
+        return ZStack(alignment: .bottomLeading) {
+            if isDraggingSeek && player.durationMs > 0 {
+                VStack(spacing: 6) {
+                    if let thumb = seekThumbImage {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 84, height: 112)
+                            .clipped()
+                            .cornerRadius(8)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.28), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.55), radius: 6, y: 2)
+                    }
+                    Text("\(RFTheme.clock(previewMs)) / \(RFTheme.clock(player.durationMs))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(RFTheme.statusBg)
+                        .cornerRadius(12)
                 }
+                .position(x: thumbCenterX, y: seekThumbImage != nil ? -72 : -22)
+                .allowsHitTesting(false)
             }
+
+            // Enlarged 56pt touch target matching Android ProgressTouchGeometry + SwipeLayout exclusion
+            Color.clear.frame(width: barW, height: 56)
+            ZStack(alignment: .leading) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.20))
+                    .frame(width: barW, height: isDraggingSeek ? 4 : 1.5)
+                Rectangle()
+                    .fill(RFTheme.accent)
+                    .frame(width: barW * frac, height: isDraggingSeek ? 4 : 1.5)
+                Circle()
+                    .fill(RFTheme.accent)
+                    .frame(width: isDraggingSeek ? 14 : 8, height: isDraggingSeek ? 14 : 8)
+                    .offset(x: max(0, min(barW - (isDraggingSeek ? 14 : 8), barW * frac - (isDraggingSeek ? 7 : 4))))
+            }
+            .padding(.bottom, isSeriesMode ? 8 : 2)
         }
-        .frame(width: barW, height: 28)
+        .frame(width: barW, height: 56, alignment: .bottomLeading)
         .contentShape(Rectangle())
-        .gesture(
+        .highPriorityGesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { val in
                     if !isDraggingSeek {
                         isDraggingSeek = true
                         player.beginSeek()
                     }
-                    dragSeekFraction = min(max(val.location.x / barW, 0), 1)
+                    let nextFrac = min(max(val.location.x / barW, 0), 1)
+                    if abs(nextFrac - dragSeekFraction) >= 0.02 || seekThumbImage == nil {
+                        requestSeekThumbnail(fraction: nextFrac)
+                    }
+                    dragSeekFraction = nextFrac
                 }
                 .onEnded { val in
                     let finalFrac = min(max(val.location.x / barW, 0), 1)
                     dragSeekFraction = finalFrac
                     player.seek(toFraction: finalFrac)
                     isDraggingSeek = false
+                    seekThumbTask?.cancel()
+                    seekThumbImage = nil
                 }
         )
+    }
+
+    private func requestSeekThumbnail(fraction: Double) {
+        guard player.durationMs > 0, let asset = player.player.currentItem?.asset else { return }
+        let sec = Double(player.durationMs) / 1000.0 * fraction
+        seekThumbTask?.cancel()
+        seekThumbTask = Task {
+            let img = await FirstFrameCache.shared.generateSeekThumbnail(asset: asset, atSeconds: sec)
+            if !Task.isCancelled && isDraggingSeek, let img = img {
+                seekThumbImage = img
+            }
+        }
     }
 
     private var choicePopupBar: some View {
@@ -711,13 +756,19 @@ struct PlayerScreenView: View {
 
     private func swipePreviewPage(seriesId: String, vid: String, cover: String, title: String, subtitle: String, size: CGSize, useStandbyPlayer: Bool) -> some View {
         let hasPrewarmedVideo = useStandbyPlayer && deck.standbyMatches(seriesId: seriesId, vid: vid)
+        let firstFrame = FirstFrameCache.shared.cachedImage(seriesId: seriesId, vid: vid)
         return ZStack {
             RFTheme.bg
-            if !cover.isEmpty && (!hasPrewarmedVideo || !deck.standby.isReadyToPlay) {
+            if let frame = firstFrame, (!hasPrewarmedVideo || !deck.standby.isReadyToPlay) {
+                Image(uiImage: frame)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size.width, height: size.height)
+            } else if !cover.isEmpty && (!hasPrewarmedVideo || !deck.standby.isReadyToPlay) {
                 RemotePosterImage(url: cover)
                     .frame(width: size.width, height: size.height)
-                    .opacity(0.45)
-                    .blur(radius: 10)
+                    .opacity(0.35)
+                    .blur(radius: 12)
             }
             if hasPrewarmedVideo {
                 AVPlayerSurfaceView(controller: deck.standby)
