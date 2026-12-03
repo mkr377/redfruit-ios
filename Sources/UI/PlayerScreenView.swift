@@ -8,7 +8,8 @@ struct PlayerScreenView: View {
     let onClose: (() -> Void)?
 
     @EnvironmentObject private var app: AppState
-    @StateObject private var player = RedfruitPlayerController()
+    @StateObject private var deck = DualPlayerDeck()
+    private var player: RedfruitPlayerController { deck.active }
 
     // Feed channels (home mode): 0=推荐(16), 1=漫剧(36), 2=真人剧(39)
     private let channels: [(name: String, id: String)] = [("推荐", "16"), ("漫剧", "36"), ("真人剧", "39")]
@@ -54,9 +55,10 @@ struct PlayerScreenView: View {
             ZStack {
                 RFTheme.bg.ignoresSafeArea()
 
-                // Video Surface + Sliding Adjacent Preview (Android-style 1:1 follow + transition)
+                // Video Surface + Sliding Adjacent Prewarmed Player (Android-style 1:1 follow + seamless swap)
                 ZStack {
-                    AVPlayerSurfaceView(controller: player)
+                    AVPlayerSurfaceView(controller: deck.active)
+                        .id(deck.useSecondAsActive ? "p2" : "p1")
                         .frame(width: geo.size.width, height: geo.size.height)
                         .offset(x: swipeOffsetX, y: swipeOffsetY)
 
@@ -64,10 +66,13 @@ struct PlayerScreenView: View {
                         let dir = swipeOffsetY < 0 ? 1 : -1
                         if let preview = adjacentPreviewInfo(direction: dir) {
                             swipePreviewPage(
+                                seriesId: preview.seriesId,
+                                vid: preview.vid,
                                 cover: preview.cover,
                                 title: preview.title,
                                 subtitle: preview.subtitle,
-                                size: geo.size
+                                size: geo.size,
+                                useStandbyPlayer: dir > 0
                             )
                             .offset(y: swipeOffsetY + (dir > 0 ? geo.size.height : -geo.size.height))
                         }
@@ -166,11 +171,16 @@ struct PlayerScreenView: View {
                                 if commit && canMove {
                                     isSettlingSwipe = true
                                     player.pause()
-                                    withAnimation(.easeOut(duration: 0.22)) {
+                                    withAnimation(.easeOut(duration: 0.20)) {
                                         swipeOffsetY = dir > 0 ? -geo.size.height : geo.size.height
                                     }
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                                        player.prepareForTransition()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                                        let nextInfo = adjacentPreviewInfo(direction: dir)
+                                        let canSeamlessSwap = dir > 0 && nextInfo != nil
+                                            && deck.standbyMatches(seriesId: nextInfo!.seriesId, vid: nextInfo!.vid)
+                                        if !canSeamlessSwap {
+                                            player.prepareForTransition()
+                                        }
                                         swipeOffsetY = 0
                                         isSettlingSwipe = false
                                         if dir > 0 { stepForward() } else { stepBackward() }
@@ -321,7 +331,8 @@ struct PlayerScreenView: View {
             }
         }
         .onAppear {
-            player.onEpisodeFinished = { handleEpisodeFinished() }
+            deck.first.onEpisodeFinished = { handleEpisodeFinished() }
+            deck.second.onEpisodeFinished = { handleEpisodeFinished() }
             if isSeriesMode {
                 if let d = initialDrama {
                     currentDrama = d
@@ -333,7 +344,7 @@ struct PlayerScreenView: View {
         }
         .onDisappear {
             if isFullscreen { toggleFullscreen(false) }
-            player.shutdown()
+            deck.shutdownAll()
         }
         .onChange(of: isTabActive) { active in
             if !isSeriesMode {
@@ -679,7 +690,7 @@ struct PlayerScreenView: View {
         }
     }
 
-    private func adjacentPreviewInfo(direction: Int) -> (cover: String, title: String, subtitle: String)? {
+    private func adjacentPreviewInfo(direction: Int) -> (seriesId: String, vid: String, cover: String, title: String, subtitle: String)? {
         if isSeriesMode {
             guard let detail = currentDetail else { return nil }
             let targetEp = direction > 0
@@ -687,25 +698,32 @@ struct PlayerScreenView: View {
                 : detail.episodes.last(where: { $0.index < currentEpisodeIndex && $0.playable })
             guard let ep = targetEp else { return nil }
             let cover = detail.cover.isEmpty ? (currentDrama?.cover ?? "") : detail.cover
-            return (cover, detail.title, "第 \(ep.index) 集 / 共 \(detail.episodeCount) 集")
+            return (detail.seriesId, ep.vid, cover, detail.title, "第 \(ep.index) 集 / 共 \(detail.episodeCount) 集")
         } else {
             let list = feedDramas[channelIndex] ?? []
             let targetIdx = (feedIndex[channelIndex] ?? 0) + direction
             guard targetIdx >= 0, targetIdx < list.count else { return nil }
             let d = list[targetIdx]
             let sub = d.episodeCount > 0 ? (d.heat.isEmpty ? "共 \(d.episodeCount) 集" : "共 \(d.episodeCount) 集 · 热度 \(d.heat)") : d.heat
-            return (d.cover, d.title, sub)
+            return (d.seriesId, d.firstVid, d.cover, d.title, sub)
         }
     }
 
-    private func swipePreviewPage(cover: String, title: String, subtitle: String, size: CGSize) -> some View {
-        ZStack {
+    private func swipePreviewPage(seriesId: String, vid: String, cover: String, title: String, subtitle: String, size: CGSize, useStandbyPlayer: Bool) -> some View {
+        let hasPrewarmedVideo = useStandbyPlayer && deck.standbyMatches(seriesId: seriesId, vid: vid)
+        return ZStack {
             RFTheme.bg
-            if !cover.isEmpty {
+            if !cover.isEmpty && (!hasPrewarmedVideo || !deck.standby.isReadyToPlay) {
                 RemotePosterImage(url: cover)
                     .frame(width: size.width, height: size.height)
                     .opacity(0.45)
                     .blur(radius: 10)
+            }
+            if hasPrewarmedVideo {
+                AVPlayerSurfaceView(controller: deck.standby)
+                    .id(deck.useSecondAsActive ? "sb_p1" : "sb_p2")
+                    .frame(width: size.width, height: size.height)
+                    .opacity(deck.standby.isReadyToPlay ? 1 : 0)
             }
             RFTheme.scrimBottom
             VStack {
@@ -944,39 +962,75 @@ struct PlayerScreenView: View {
     private func warmNextPreload() {
         let state = app.account
         let quality = RedfruitStore.shared.preferredQuality
+        let uid = state.uid.isEmpty ? "guest" : state.uid
+
+        let targetSeriesId: String
+        let knownDetail: Detail?
+        let epIdx: Int
+        let fallbackVid: String
+        let coverUrl: String
+        let startMs: Int64
+
         if isSeriesMode {
             guard let detail = currentDetail,
                   let nextEp = detail.episodes.first(where: { $0.index > currentEpisodeIndex && $0.playable }) else { return }
-            PreloadManager.shared.warm(
-                state: state,
-                seriesId: detail.seriesId,
-                knownDetail: detail,
-                episodeIndex: nextEp.index,
-                fallbackVid: nextEp.vid,
-                quality: quality
-            )
+            targetSeriesId = detail.seriesId
+            knownDetail = detail
+            epIdx = nextEp.index
+            fallbackVid = nextEp.vid
+            coverUrl = ""
+            startMs = 0
         } else {
             let list = feedDramas[channelIndex] ?? []
             let nextIdx = (feedIndex[channelIndex] ?? 0) + 1
-            if nextIdx < list.count {
-                let nextDrama = list[nextIdx]
-                let uid = state.uid.isEmpty ? "guest" : state.uid
-                let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: nextDrama.seriesId)
-                let epIdx = saved?.episodeIndex ?? 1
-                PreloadManager.shared.warm(
-                    state: state,
-                    seriesId: nextDrama.seriesId,
-                    knownDetail: nil,
-                    episodeIndex: epIdx,
-                    fallbackVid: nextDrama.firstVid,
-                    quality: quality,
-                    coverUrl: nextDrama.cover
-                )
-            }
+            guard nextIdx < list.count else { return }
+            let nextDrama = list[nextIdx]
+            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: nextDrama.seriesId)
+            targetSeriesId = nextDrama.seriesId
+            knownDetail = nil
+            epIdx = saved?.episodeIndex ?? 1
+            fallbackVid = nextDrama.firstVid
+            coverUrl = nextDrama.cover
+            startMs = saved?.positionMs ?? 0
             if nextIdx + 1 < list.count {
                 let afterCover = list[nextIdx + 1].cover
                 if !afterCover.isEmpty {
                     Task.detached(priority: .utility) { _ = await PosterCache.shared.image(for: afterCover) }
+                }
+            }
+        }
+
+        PreloadManager.shared.warm(
+            state: state,
+            seriesId: targetSeriesId,
+            knownDetail: knownDetail,
+            episodeIndex: epIdx,
+            fallbackVid: fallbackVid,
+            quality: quality,
+            coverUrl: coverUrl
+        )
+
+        // Also pre-decode first frame into standby AVPlayer for seamless swipe handoff
+        Task {
+            if let prepared = await PreloadManager.shared.obtainIfStarted(
+                uid: uid, seriesId: targetSeriesId, episodeIndex: epIdx, quality: quality
+            ) {
+                if currentDrama?.seriesId != targetSeriesId && !Task.isCancelled {
+                    deck.standby.prewarmEpisode(
+                        seriesId: prepared.detail.seriesId,
+                        episode: prepared.episode,
+                        episodeCount: prepared.detail.episodeCount,
+                        startMs: startMs,
+                        preloaded: prepared
+                    )
+                } else if isSeriesMode && prepared.episode.index != currentEpisodeIndex && !Task.isCancelled {
+                    deck.standby.prewarmEpisode(
+                        seriesId: prepared.detail.seriesId,
+                        episode: prepared.episode,
+                        episodeCount: prepared.detail.episodeCount,
+                        startMs: 0,
+                        preloaded: prepared
+                    )
                 }
             }
         }
@@ -990,6 +1044,20 @@ struct PlayerScreenView: View {
         let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
         let targetIndex = wantedEp ?? saved?.episodeIndex ?? 1
         let preferredQ = RedfruitStore.shared.preferredQuality
+
+        // 0. Instant seamless swap if standby AVPlayer already pre-decoded this drama
+        if deck.standbyMatches(seriesId: drama.seriesId, vid: drama.firstVid) {
+            if let hit = PreloadManager.shared.peek(uid: uid, seriesId: drama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
+                currentDetail = hit.detail
+                currentEpisodeIndex = hit.episode.index
+            } else {
+                currentEpisodeIndex = targetIndex
+                Task { await ensureCurrentDetailLoaded(for: drama) }
+            }
+            deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed)
+            warmNextPreload()
+            return
+        }
 
         // 1. Check PreloadManager first for instant handoff
         if let hit = PreloadManager.shared.peek(uid: uid, seriesId: drama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
@@ -1059,7 +1127,11 @@ struct PlayerScreenView: View {
                 return
             }
             currentEpisodeIndex = next.index
-            player.loadEpisode(seriesId: detail.seriesId, episode: next, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
+            if deck.standbyMatches(seriesId: detail.seriesId, vid: next.vid) {
+                deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed)
+            } else {
+                player.loadEpisode(seriesId: detail.seriesId, episode: next, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
+            }
             warmNextPreload()
         } else {
             let list = feedDramas[channelIndex] ?? []

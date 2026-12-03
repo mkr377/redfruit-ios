@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import AVKit
+import Combine
 
 @MainActor
 final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
@@ -15,9 +16,13 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     @Published var speed: Float = RedfruitStore.shared.playbackSpeed
     @Published var currentSource: MediaSource?
     @Published var availableSources: [MediaSource] = []
+    @Published var isReadyToPlay: Bool = false
 
     let player = AVPlayer()
     var onEpisodeFinished: (() -> Void)?
+    var isStandby: Bool = false {
+        didSet { player.isMuted = isStandby }
+    }
 
     private var activeLoader: RedfruitResourceLoader?
     private var timeObserver: Any?
@@ -27,11 +32,11 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     private var rateObserver: NSKeyValueObservation?
     private var spinnerTask: Task<Void, Never>?
     private var readyTimeoutTask: Task<Void, Never>?
-    private var loadTask: Task<Void, Never>?
+    private(set) var loadTask: Task<Void, Never>?
     private var pipController: AVPictureInPictureController?
 
-    private var currentSeriesId: String = ""
-    private var currentVid: String = ""
+    private(set) var currentSeriesId: String = ""
+    private(set) var currentVid: String = ""
     private var currentEpisodeIndex: Int = 1
     private var currentEpisodeCount: Int = 1
     private var wantedPlaying: Bool = true
@@ -113,7 +118,8 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         self.currentSource = nil
         self.isError = false
         self.isLoading = true
-        self.statusText = preloaded != nil ? "正在缓冲…" : "正在获取片源…"
+        self.isReadyToPlay = false
+        self.statusText = nil
         scheduleSpinner()
 
         loadTask = Task { [weak self] in
@@ -167,9 +173,67 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         loadEpisode(seriesId: currentSeriesId, episode: ep, episodeCount: currentEpisodeCount, startMs: currentMs, autoPlay: true)
     }
 
+    func prewarmEpisode(
+        seriesId: String,
+        episode: Episode,
+        episodeCount: Int,
+        startMs: Int64 = 0,
+        preloaded: PreloadManager.Prepared
+    ) {
+        if currentSeriesId == seriesId && currentVid == episode.vid && (isReadyToPlay || isLoading) {
+            return
+        }
+        loadTask?.cancel()
+        cleanupPlayback()
+        self.isStandby = true
+        self.currentSeriesId = seriesId
+        self.currentVid = episode.vid
+        self.currentEpisodeIndex = episode.index
+        self.currentEpisodeCount = max(episodeCount, episode.index)
+        self.wantedPlaying = false
+        self.watchedMs = 0
+        self.lastTickMs = 0
+        self.currentMs = startMs
+        self.durationMs = episode.durationMs
+        self.recoveryAttempts = 0
+        self.failedKeys.removeAll()
+        self.availableSources = preloaded.sources
+        self.currentSource = nil
+        self.isError = false
+        self.isLoading = true
+        self.isReadyToPlay = false
+        self.statusText = nil
+
+        loadTask = Task { [weak self] in
+            guard let self = self else { return }
+            let preferredQ = RedfruitStore.shared.preferredQuality
+            guard let chosen = PlaybackPolicy.choose(all: preloaded.sources, preferred: preferredQ) else {
+                self.isLoading = false
+                return
+            }
+            let warmedStream = preloaded.takeStream(for: chosen)
+            await self.startSource(chosen, seekMs: startMs, prewarmedStream: warmedStream)
+        }
+    }
+
+    func activateFromStandby(newSpeed: Float) {
+        isStandby = false
+        speed = newSpeed
+        wantedPlaying = true
+        statusText = nil
+        isError = false
+        if isReadyToPlay {
+            stopSpinner()
+            isLoading = false
+            player.playImmediately(atRate: newSpeed)
+        } else {
+            scheduleSpinner()
+        }
+    }
+
     private func startSource(_ source: MediaSource, seekMs: Int64, prewarmedStream: MediaStreamSource? = nil) async {
         currentSource = source
-        statusText = "正在缓冲 \(source.definition)…"
+        statusText = nil
         readyTimeoutTask?.cancel()
         readyTimeoutTask = nil
         do {
@@ -226,13 +290,14 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
                 switch it.status {
                 case .readyToPlay:
                     self.readyTimeoutTask?.cancel(); self.readyTimeoutTask = nil
+                    self.isReadyToPlay = true
                     let dur = it.duration.seconds
                     if dur.isFinite && dur > 0 { self.durationMs = Int64(dur * 1000) }
                     if seekMs > 300 {
                         let target = CMTime(seconds: Double(seekMs) / 1000.0, preferredTimescale: 600)
                         await self.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
                     }
-                    if self.wantedPlaying {
+                    if self.wantedPlaying && !self.isStandby {
                         self.player.playImmediately(atRate: self.speed)
                     }
                     self.stopSpinner()
@@ -368,7 +433,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     }
 
     func saveProgress(syncCloud: Bool) {
-        guard !currentSeriesId.isEmpty, !currentVid.isEmpty, durationMs > 0 else { return }
+        guard !isStandby, !currentSeriesId.isEmpty, !currentVid.isEmpty, durationMs > 0 else { return }
         AppState.shared.recordProgress(
             seriesId: currentSeriesId,
             vid: currentVid,
@@ -409,6 +474,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         statusObserver?.invalidate(); statusObserver = nil
         sizeObserver?.invalidate(); sizeObserver = nil
         if let e = endObserver { NotificationCenter.default.removeObserver(e); endObserver = nil }
+        isReadyToPlay = false
         player.pause()
         player.replaceCurrentItem(with: nil)
         if let loader = activeLoader {
@@ -424,7 +490,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         cleanupPlayback()
         isError = false
         isLoading = true
-        statusText = "正在缓冲…"
+        statusText = nil
         scheduleSpinner()
     }
 
@@ -462,5 +528,47 @@ struct AVPlayerSurfaceView: UIViewRepresentable {
             uiView.playerLayer.player = controller.player
             controller.attachPip(layer: uiView.playerLayer)
         }
+    }
+}
+
+@MainActor
+final class DualPlayerDeck: ObservableObject {
+    let first = RedfruitPlayerController()
+    let second = RedfruitPlayerController()
+    @Published var useSecondAsActive: Bool = false
+    private var cancellables = Set<AnyCancellable>()
+
+    init() {
+        first.objectWillChange.sink { [weak self] _ in
+            guard let self = self, !self.useSecondAsActive else { return }
+            self.objectWillChange.send()
+        }.store(in: &cancellables)
+        second.objectWillChange.sink { [weak self] _ in
+            guard let self = self, self.useSecondAsActive else { return }
+            self.objectWillChange.send()
+        }.store(in: &cancellables)
+    }
+
+    var active: RedfruitPlayerController { useSecondAsActive ? second : first }
+    var standby: RedfruitPlayerController { useSecondAsActive ? first : second }
+
+    func standbyMatches(seriesId: String, vid: String) -> Bool {
+        let sb = standby
+        return sb.currentSeriesId == seriesId && (vid.isEmpty || sb.currentVid == vid)
+    }
+
+    func swapToStandby(speed: Float) {
+        let oldActive = active
+        oldActive.saveProgress(syncCloud: true)
+        oldActive.loadTask?.cancel()
+        oldActive.cleanupPlayback()
+        oldActive.isStandby = true
+        useSecondAsActive.toggle()
+        active.activateFromStandby(newSpeed: speed)
+    }
+
+    func shutdownAll() {
+        first.shutdown()
+        second.shutdown()
     }
 }
