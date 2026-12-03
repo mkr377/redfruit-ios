@@ -660,59 +660,107 @@ final class RedfruitApi {
 
     static func library(state: AccountState, favorites: Bool, offset: Int = 0, count: Int = 20) async throws -> (rows: [LibraryRow], nextOffset: Int, hasMore: Bool) {
         guard state.isLoggedIn else { return ([], offset, false) }
+        let route = favorites ? "/reading/bookapi/bookshelf/video/info/v" : "/reading/bookapi/read_history/list/v"
+        let q: [String: String]
         if favorites {
-            let q = ["target_user_id": state.uid, "count": String(count), "offset": String(offset)]
-            let text = try await callText(state: state, path: "/reading/bookapi/bookshelf/video/info/v", query: q)
-            guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-                  let data = root["data"] as? [String: Any],
-                  let list = data["video_shelf_info"] as? [[String: Any]] else { return ([], offset, false) }
-            let rows: [LibraryRow] = list.compactMap { row in
-                let sid = strVal(row["book_id"]).isEmpty ? strVal(row["series_id"]) : strVal(row["book_id"])
-                guard !sid.isEmpty else { return nil }
-                return LibraryRow(
-                    seriesId: sid,
-                    title: strVal(row["series_title"]).isEmpty ? strVal(row["book_name"]) : strVal(row["series_title"]),
-                    cover: strVal(row["series_cover"]).isEmpty ? strVal(row["thumb_url"]) : strVal(row["series_cover"]),
-                    episodeCount: intVal(row["episode_cnt"]) ?? intVal(row["total_episode_cnt"]) ?? 0,
-                    episodeIndex: max(1, intVal(row["vid_index"]) ?? intVal(row["read_episode_index"]) ?? 1),
-                    positionMs: int64Val(row["current_play_position"]) ?? 0,
-                    durationMs: int64Val(row["duration"]) ?? 0,
-                    vid: strVal(row["vid"]),
-                    lastReadStamp: int64Val(row["read_timestamp_ms"]) ?? int64Val(row["modify_time"]) ?? 0,
-                    isFavorite: true
-                )
-            }
-            let hasMore = boolVal(data["has_more"]) ?? (rows.count >= count)
-            return (rows, offset + rows.count, hasMore)
+            q = ["target_user_id": state.uid, "count": String(count), "offset": String(offset)]
         } else {
-            let q: [String: String] = [
+            q = [
                 "limit": String(count), "offset": String(offset), "book_type": "2",
                 "full_field": "false", "query_soft_deleted": "false",
                 "last_min_read_timestamp_ms": "0", "is_first_load": offset == 0 ? "true" : "false"
             ]
-            let text = try await callText(state: state, path: "/reading/bookapi/read_history/list/v", query: q)
-            guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-                  let data = root["data"] as? [String: Any],
-                  let list = data["data_list"] as? [[String: Any]] else { return ([], offset, false) }
-            let rows: [LibraryRow] = list.compactMap { row in
-                let sid = strVal(row["book_id"]).isEmpty ? strVal(row["series_id"]) : strVal(row["book_id"])
-                guard !sid.isEmpty else { return nil }
-                return LibraryRow(
-                    seriesId: sid,
-                    title: strVal(row["book_name"]).isEmpty ? strVal(row["series_title"]) : strVal(row["book_name"]),
-                    cover: strVal(row["thumb_url"]).isEmpty ? strVal(row["series_cover"]) : strVal(row["thumb_url"]),
-                    episodeCount: intVal(row["episode_cnt"]) ?? 0,
-                    episodeIndex: max(1, intVal(row["vid_index"]) ?? 1),
-                    positionMs: int64Val(row["current_play_position"]) ?? 0,
-                    durationMs: int64Val(row["duration"]) ?? 0,
-                    vid: strVal(row["vid"]),
-                    lastReadStamp: int64Val(row["read_timestamp_ms"]) ?? int64Val(row["update_timestamp_ms"]) ?? 0,
-                    isFavorite: false
-                )
-            }
-            let hasMore = boolVal(data["has_more"]) ?? (rows.count >= count)
-            return (rows, offset + rows.count, hasMore)
         }
+        let text = try await callText(state: state, path: route, query: q)
+        guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              (intVal(root["code"]) ?? -1) == 0,
+              let data = root["data"] as? [String: Any] else {
+            return ([], offset, false)
+        }
+        let listKey = favorites ? "video_shelf_info" : "data_list"
+        guard let list = data[listKey] as? [[String: Any]] else { return ([], offset, false) }
+
+        let rows: [LibraryRow] = list.compactMap { r in
+            if boolVal(r["is_delete"]) == true { return nil }
+            let v = (r["video_data"] as? [String: Any]) ?? r
+            let detail = (v["video_detail"] as? [String: Any]) ?? v
+            let sid = firstNonEmpty(
+                strVal(detail["series_id_str"]),
+                strVal(detail["series_id"]),
+                strVal(r["series_id"]),
+                strVal(r["book_id_str"]),
+                strVal(r["book_id"])
+            )
+            guard SessionManager.isValidNumericId(sid) else { return nil }
+
+            let vids = detail["vid_list"] as? [Any]
+            let firstListVid = vids?.first.map { strVal($0) } ?? ""
+            let vid = firstNonEmpty(
+                strVal(r["vid"]),
+                strVal(v["vid"]),
+                strVal(detail["vid"]),
+                strVal(detail["video_id"]),
+                strVal(detail["first_vid"]),
+                firstListVid
+            )
+            let title = firstNonEmpty(
+                strVal(r["series_title"]),
+                strVal(r["book_name"]),
+                strVal(detail["series_title"]),
+                strVal(detail["series_name"]),
+                strVal(detail["title"])
+            )
+            let cover = firstNonEmpty(
+                strVal(r["series_cover_url"]),
+                strVal(r["thumb_url"]),
+                strVal(detail["series_cover"]),
+                strVal(detail["cover"]),
+                strVal(r["series_cover"])
+            )
+            let epCount = intVal(detail["episode_cnt"])
+                ?? intVal(detail["episode_total_cnt"])
+                ?? intVal(r["episode_cnt"])
+                ?? (vids?.count ?? 0)
+
+            let rawIndex: Int
+            if r["vid_index"] != nil {
+                rawIndex = intVal(r["vid_index"]) ?? 1
+            } else if v["vid_index"] != nil {
+                rawIndex = intVal(v["vid_index"]) ?? 1
+            } else {
+                rawIndex = intVal(detail["vid_index"]) ?? 1
+            }
+            let rawPos: Int64
+            if r["current_play_position"] != nil {
+                rawPos = int64Val(r["current_play_position"]) ?? 0
+            } else if v["current_play_position"] != nil {
+                rawPos = int64Val(v["current_play_position"]) ?? 0
+            } else {
+                rawPos = int64Val(detail["current_play_position"]) ?? 0
+            }
+            let durationMs = int64Val(r["duration"]) ?? int64Val(v["duration"]) ?? int64Val(detail["duration"]) ?? 0
+            var stamp = int64Val(r["read_timestamp_ms"]) ?? 0
+            if stamp <= 0 && boolVal(r["is_fake_progress"]) != true {
+                let op = int64Val(r["last_operate_time"]) ?? int64Val(r["update_timestamp_ms"]) ?? int64Val(r["modify_time"]) ?? 0
+                if op > 0 { stamp = op < 100_000_000_000 ? op * 1000 : op }
+            }
+            return LibraryRow(
+                seriesId: sid,
+                title: title,
+                cover: cover,
+                episodeCount: epCount,
+                episodeIndex: max(1, rawIndex),
+                positionMs: rawPos,
+                durationMs: durationMs,
+                vid: vid,
+                lastReadStamp: stamp,
+                isFavorite: favorites
+            )
+        }
+        let hasMore = boolVal(data["has_more"]) ?? false
+        let rawNext = intVal(data["next_offset"]) ?? 0
+        let nextOffset = rawNext > 0 ? rawNext : (offset + rows.count)
+        return (rows, nextOffset, hasMore)
     }
 
     static func setFavorite(state: AccountState, seriesId: String, collected: Bool) async throws {

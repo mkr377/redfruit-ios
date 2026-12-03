@@ -246,8 +246,9 @@ enum SessionManager {
         guard !(merged["sessionid"] ?? "").isEmpty || !(merged["sessionid_ss"] ?? "").isEmpty else {
             throw NSError(domain: "Session", code: 8, userInfo: [NSLocalizedDescriptionKey: "未获取到登录凭据"])
         }
-        let name = ((data["name"] as? String) ?? (data["screen_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let avatar = (data["avatar_url"] as? String) ?? (data["avatar"] as? String) ?? (data["user_avatar"] as? String) ?? ""
+        let name = ((data["name"] as? String) ?? (data["screen_name"] as? String) ?? (data["user_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawAvatar = (data["avatar_url"] as? String) ?? (data["avatar"] as? String) ?? (data["user_avatar"] as? String) ?? ""
+        let avatar = normalizeHttps(rawAvatar)
         var next = state
         next.session.cookies = merged
         next.session.token = nil
@@ -259,15 +260,39 @@ enum SessionManager {
         guard let root = try? JSONSerialization.jsonObject(with: Data(infoText.utf8)) as? [String: Any],
               let data = root["data"] as? [String: Any],
               var profile = state.profile else { return state }
-        let uid = strId(data["user_id_str"]) ?? strId(data["user_id"]) ?? ""
-        if !uid.isEmpty && uid != profile.uid { return state }
-        let name = ((data["name"] as? String) ?? (data["screen_name"] as? String) ?? (data["user_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let avatar = (data["avatar_url"] as? String) ?? (data["avatar"] as? String) ?? (data["user_avatar"] as? String) ?? ""
+        let code = (root["code"] as? NSNumber)?.intValue ?? -1
+        let msg = (root["message"] as? String) ?? ""
+        guard code == 0 || msg == "success" else { return state }
+        let reqId = strId(data["req_id"]) ?? strId(data["user_id_str"]) ?? strId(data["user_id"]) ?? ""
+        if !reqId.isEmpty && reqId != profile.uid { return state }
+        let name = firstNonEmpty(
+            data["user_name"] as? String,
+            data["name"] as? String,
+            data["screen_name"] as? String
+        )
+        let avatar = normalizeHttps(firstNonEmpty(
+            data["user_avatar"] as? String,
+            data["avatar_url"] as? String,
+            data["avatar"] as? String
+        ))
         if !name.isEmpty { profile.name = String(name.prefix(80)) }
         if !avatar.isEmpty { profile.avatar = avatar }
         var next = state
         next.profile = profile
         return next
+    }
+
+    private static func firstNonEmpty(_ vals: String?...) -> String {
+        for v in vals {
+            if let s = v?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+        }
+        return ""
+    }
+
+    private static func normalizeHttps(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("http://") { return "https://" + s.dropFirst(7) }
+        return s
     }
 
     static func isValidNumericId(_ s: String) -> Bool {

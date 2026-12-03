@@ -124,7 +124,12 @@ struct LibraryTabView: View {
         }
         .onAppear {
             if app.account.isLoggedIn {
-                Task { await reload(reset: true) }
+                Task {
+                    if (app.account.profile?.avatar ?? "").isEmpty || app.account.profile?.name == "红果用户" {
+                        await app.refreshProfile()
+                    }
+                    await reload(reset: true)
+                }
             }
         }
         .onChange(of: app.account.uid) { _ in

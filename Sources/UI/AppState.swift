@@ -49,12 +49,22 @@ final class AppState: ObservableObject {
         activeSeriesDrama = drama
     }
 
+    func refreshProfile() async {
+        guard account.isLoggedIn else { return }
+        let updated = await RedfruitApi.refreshProfile(state: account)
+        if updated != account {
+            account = updated
+            RedfruitStore.shared.saveState(updated)
+        }
+    }
+
     func finishLogin(_ next: AccountState) {
         account = next
         RedfruitStore.shared.saveState(next)
         showLoginSheet = false
         showToast("已登录：\(next.profile?.name ?? "红果用户")")
         Task {
+            await refreshProfile()
             await loadFavoriteIds()
             await drainOutbox()
         }
