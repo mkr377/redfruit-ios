@@ -17,7 +17,6 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     @Published var currentSource: MediaSource?
     @Published var availableSources: [MediaSource] = []
     @Published var isReadyToPlay: Bool = false
-    @Published var isPipActive: Bool = false
 
     let player = AVPlayer()
     var onEpisodeFinished: (() -> Void)?
@@ -81,20 +80,6 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         try? session.setActive(true)
     }
 
-    var canStartPip: Bool {
-        AVPictureInPictureController.isPictureInPictureSupported()
-    }
-
-    func togglePip() -> Bool {
-        guard let pip = pipController, pip.isPictureInPicturePossible else { return false }
-        if pip.isPictureInPictureActive {
-            pip.stopPictureInPicture()
-        } else {
-            pip.startPictureInPicture()
-        }
-        return true
-    }
-
     func attachPip(layer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         if pipController == nil, let pip = AVPictureInPictureController(playerLayer: layer) {
@@ -106,12 +91,19 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         }
     }
 
-    nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor in self.isPipActive = true }
+    var canUsePip: Bool {
+        AVPictureInPictureController.isPictureInPictureSupported()
     }
 
-    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor in self.isPipActive = false }
+    func startPip() -> Bool {
+        guard let pip = pipController else { return false }
+        if pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+            return true
+        }
+        guard pip.isPictureInPicturePossible else { return false }
+        pip.startPictureInPicture()
+        return true
     }
 
     func loadEpisode(

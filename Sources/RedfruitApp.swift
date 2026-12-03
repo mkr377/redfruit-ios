@@ -61,8 +61,8 @@ struct MainRootView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Bottom 52pt 3-Tab Navigation Bar (hidden in fullscreen mode)
-                if !app.isPlayerFullscreen {
+                // Bottom 52pt 3-Tab Navigation Bar (hidden during fullscreen)
+                if !app.isFullscreen {
                     VStack(spacing: 0) {
                         Rectangle()
                             .fill(app.selectedTab == 0 ? Color.clear : RFTheme.navSep)
@@ -78,6 +78,7 @@ struct MainRootView: View {
                 }
             }
             .background(RFTheme.bg.ignoresSafeArea())
+            .statusBarHidden(app.isFullscreen)
 
             ToastOverlay(message: app.toastMessage)
         }

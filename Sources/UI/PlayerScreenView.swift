@@ -216,13 +216,7 @@ struct PlayerScreenView: View {
                                         var tx = Transaction()
                                         tx.disablesAnimations = true
                                         withTransaction(tx) {
-                                            let nextInfo = adjacentPreviewInfo(direction: dir)
-                                            let canSeamlessSwap = dir > 0 && nextInfo != nil
-                                                && deck.standbyMatches(seriesId: nextInfo!.seriesId, vid: nextInfo!.vid, checkVid: isSeriesMode)
-                                            if !canSeamlessSwap {
-                                                player.prepareForTransition()
-                                            }
-                                            if dir > 0 { stepForward() } else { stepBackward() }
+                                            commitSwipeSynchronously(direction: dir)
                                             swipeOffsetY = 0
                                             isSettlingSwipe = false
                                         }
@@ -361,9 +355,7 @@ struct PlayerScreenView: View {
                 }
             }
         }
-        .ignoresSafeArea(.container, edges: (isSeriesMode || isFullscreen) ? .all : .top)
-        .statusBarHidden(isFullscreen || isCleanScreen)
-        .persistentSystemOverlays(isFullscreen ? .hidden : .automatic)
+        .ignoresSafeArea(.container, edges: isSeriesMode ? .all : .top)
         .sheet(item: $navPublisher) { creator in
             PublisherView(creator: creator)
                 .environmentObject(app)
@@ -494,16 +486,20 @@ struct PlayerScreenView: View {
                     .frame(width: 50, height: 48)
             }
             // Picture-in-Picture (小窗播放)
-            if player.canStartPip {
+            if player.canUsePip {
                 Button {
-                    if !player.togglePip() {
-                        app.showToast("视频缓冲完成后可开启小窗")
+                    if !player.startPip() {
+                        app.showToast("当前视频尚未就绪，暂无法开启小窗")
                     }
                 } label: {
-                    Image(systemName: player.isPipActive ? "pip.exit" : "pip.enter")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(RFTheme.text)
-                        .frame(width: 50, height: 44)
+                    VStack(spacing: 2) {
+                        Image(systemName: "pip.enter")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("小窗")
+                            .font(.system(size: 10))
+                    }
+                    .foregroundColor(RFTheme.text)
+                    .frame(width: 50, height: 48)
                 }
             }
         }
@@ -1245,6 +1241,61 @@ struct PlayerScreenView: View {
         }
     }
 
+    private func commitSwipeSynchronously(direction: Int) {
+        if isSeriesMode {
+            guard let detail = currentDetail else { return }
+            let targetEp = direction > 0
+                ? detail.episodes.first(where: { $0.index > currentEpisodeIndex && $0.playable })
+                : detail.episodes.last(where: { $0.index < currentEpisodeIndex && $0.playable })
+            guard let ep = targetEp else {
+                app.showToast(direction > 0 ? "已是最后一集" : "已是第一集")
+                return
+            }
+            currentEpisodeIndex = ep.index
+            if direction > 0 && deck.standbyMatches(seriesId: detail.seriesId, vid: ep.vid, checkVid: true) {
+                deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed)
+            } else {
+                player.prepareForTransition()
+                player.loadEpisode(seriesId: detail.seriesId, episode: ep, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
+            }
+            warmNextPreload()
+        } else {
+            let list = feedDramas[channelIndex] ?? []
+            let targetIdx = (feedIndex[channelIndex] ?? 0) + direction
+            guard targetIdx >= 0, targetIdx < list.count else {
+                if direction > 0 { loadMoreFeedIfNeeded(for: channelIndex) }
+                return
+            }
+            feedIndex[channelIndex] = targetIdx
+            if direction > 0 { loadMoreFeedIfNeeded(for: channelIndex) }
+            let nextDrama = list[targetIdx]
+            currentDrama = nextDrama
+            currentDetail = nil
+            detailError = nil
+
+            let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
+            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: nextDrama.seriesId)
+            let targetIndex = saved?.episodeIndex ?? 1
+            let preferredQ = RedfruitStore.shared.preferredQuality
+
+            if direction > 0 && deck.standbyMatches(seriesId: nextDrama.seriesId, vid: nextDrama.firstVid, checkVid: false) {
+                if let hit = PreloadManager.shared.peek(uid: uid, seriesId: nextDrama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
+                    currentDetail = hit.detail
+                    currentEpisodeIndex = hit.episode.index
+                } else {
+                    currentEpisodeIndex = targetIndex
+                    Task { await ensureCurrentDetailLoaded(for: nextDrama) }
+                }
+                deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed)
+                warmNextPreload()
+            } else {
+                currentEpisodeIndex = targetIndex
+                player.prepareForTransition()
+                Task { await openSeriesDrama(nextDrama, wantedEp: nil) }
+            }
+        }
+    }
+
     private func stepForward() {
         if isSeriesMode {
             guard let detail = currentDetail,
@@ -1266,30 +1317,9 @@ struct PlayerScreenView: View {
                 loadMoreFeedIfNeeded(for: channelIndex)
                 return
             }
-            let nextDrama = list[nextIdx]
             feedIndex[channelIndex] = nextIdx
-            currentDrama = nextDrama
-            currentDetail = nil
-            detailError = nil
             loadMoreFeedIfNeeded(for: channelIndex)
-            // Synchronous swap if standby is already matched so zero A->B->A->B flicker can happen
-            if deck.standbyMatches(seriesId: nextDrama.seriesId, vid: nextDrama.firstVid, checkVid: false) {
-                let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
-                let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: nextDrama.seriesId)
-                let targetIndex = saved?.episodeIndex ?? 1
-                let preferredQ = RedfruitStore.shared.preferredQuality
-                if let hit = PreloadManager.shared.peek(uid: uid, seriesId: nextDrama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
-                    currentDetail = hit.detail
-                    currentEpisodeIndex = hit.episode.index
-                } else {
-                    currentEpisodeIndex = targetIndex
-                    Task { await ensureCurrentDetailLoaded(for: nextDrama) }
-                }
-                deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed)
-                warmNextPreload()
-            } else {
-                Task { await openSeriesDrama(nextDrama, wantedEp: nil) }
-            }
+            Task { await openSeriesDrama(list[nextIdx], wantedEp: nil) }
         }
     }
 
@@ -1307,12 +1337,8 @@ struct PlayerScreenView: View {
             let list = feedDramas[channelIndex] ?? []
             let prevIdx = (feedIndex[channelIndex] ?? 0) - 1
             guard prevIdx >= 0, prevIdx < list.count else { return }
-            let prevDrama = list[prevIdx]
             feedIndex[channelIndex] = prevIdx
-            currentDrama = prevDrama
-            currentDetail = nil
-            detailError = nil
-            Task { await openSeriesDrama(prevDrama, wantedEp: nil) }
+            Task { await openSeriesDrama(list[prevIdx], wantedEp: nil) }
         }
     }
 
@@ -1342,7 +1368,7 @@ struct PlayerScreenView: View {
 
     private func toggleFullscreen(_ enable: Bool) {
         isFullscreen = enable
-        app.isPlayerFullscreen = enable
+        app.isFullscreen = enable
         OrientationManager.shared.setLandscape(enable)
     }
 }

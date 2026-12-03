@@ -12,7 +12,7 @@ final class AppState: ObservableObject {
     @Published var showLoginSheet: Bool = false
     @Published var activeSeriesDrama: Drama?
     @Published var activeSeriesStartEpisode: Int?
-    @Published var isPlayerFullscreen: Bool = false
+    @Published var isFullscreen: Bool = false
 
     private var toastTask: Task<Void, Never>?
     private var detailCache: [String: Detail] = [:]
