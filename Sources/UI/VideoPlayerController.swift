@@ -41,6 +41,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     private var currentEpisodeCount: Int = 1
     private var wantedPlaying: Bool = true
     private var isSeeking: Bool = false
+    private var pendingInitialSeekMs: Int64 = 0
     private var watchedMs: Int64 = 0
     private var lastTickMs: Int64 = 0
     private var lastLocalSave: Date = .distantPast
@@ -275,9 +276,10 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
             item.preferredForwardBufferDuration = 3.0
             item.audioTimePitchAlgorithm = .spectral
 
+            self.pendingInitialSeekMs = seekMs > 300 ? seekMs : 0
             observeItem(item, seekMs: seekMs)
             player.replaceCurrentItem(with: item)
-            if wantedPlaying {
+            if wantedPlaying && seekMs <= 300 {
                 player.playImmediately(atRate: speed)
             }
 
@@ -305,14 +307,16 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
                 switch it.status {
                 case .readyToPlay:
                     self.readyTimeoutTask?.cancel(); self.readyTimeoutTask = nil
-                    self.isReadyToPlay = true
-                    FirstFrameCache.shared.capture(asset: it.asset, seriesId: self.currentSeriesId, vid: self.currentVid)
                     let dur = it.duration.seconds
                     if dur.isFinite && dur > 0 { self.durationMs = Int64(dur * 1000) }
                     if seekMs > 300 {
                         let target = CMTime(seconds: Double(seekMs) / 1000.0, preferredTimescale: 600)
                         await self.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                        self.currentMs = seekMs
                     }
+                    self.pendingInitialSeekMs = 0
+                    self.isReadyToPlay = true
+                    FirstFrameCache.shared.capture(asset: it.asset, seriesId: self.currentSeriesId, vid: self.currentVid)
                     if self.wantedPlaying && !self.isStandby {
                         self.player.playImmediately(atRate: self.speed)
                     }
@@ -426,7 +430,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     }
 
     private func handleTick(_ time: CMTime) {
-        guard !isSeeking else { return }
+        guard !isSeeking, pendingInitialSeekMs <= 300 else { return }
         let sec = time.seconds
         guard sec.isFinite && sec >= 0 else { return }
         let posMs = Int64(sec * 1000)
@@ -494,6 +498,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         sizeObserver?.invalidate(); sizeObserver = nil
         if let e = endObserver { NotificationCenter.default.removeObserver(e); endObserver = nil }
         isReadyToPlay = false
+        pendingInitialSeekMs = 0
         player.pause()
         player.replaceCurrentItem(with: nil)
         if let loader = activeLoader {
