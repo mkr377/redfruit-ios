@@ -122,9 +122,12 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
             let preferredQ = RedfruitStore.shared.preferredQuality
             let uid = state.uid.isEmpty ? "guest" : state.uid
 
-            let hit = preloaded ?? (await PreloadManager.shared.obtainIfStarted(
-                uid: uid, seriesId: seriesId, episodeIndex: episode.index, quality: preferredQ
-            ))
+            var hit = preloaded
+            if hit == nil {
+                hit = await PreloadManager.shared.obtainIfStarted(
+                    uid: uid, seriesId: seriesId, episodeIndex: episode.index, quality: preferredQ
+                )
+            }
             if Task.isCancelled { return }
 
             let sources: [MediaSource]
