@@ -75,6 +75,7 @@ struct PlayerScreenView: View {
                             swipeFallbackPreviewPage(
                                 seriesId: preview.seriesId,
                                 vid: preview.vid,
+                                preferResume: preview.preferResume,
                                 title: preview.title,
                                 subtitle: preview.subtitle,
                                 size: geo.size
@@ -820,7 +821,7 @@ struct PlayerScreenView: View {
         }
     }
 
-    private func adjacentPreviewInfo(direction: Int) -> (seriesId: String, vid: String, cover: String, title: String, subtitle: String)? {
+    private func adjacentPreviewInfo(direction: Int) -> (seriesId: String, vid: String, preferResume: Bool, cover: String, title: String, subtitle: String)? {
         if isSeriesMode {
             guard let detail = currentDetail else { return nil }
             let targetEp = direction > 0
@@ -828,22 +829,26 @@ struct PlayerScreenView: View {
                 : detail.episodes.last(where: { $0.index < currentEpisodeIndex && $0.playable })
             guard let ep = targetEp else { return nil }
             let cover = detail.cover.isEmpty ? (currentDrama?.cover ?? "") : detail.cover
-            return (detail.seriesId, ep.vid, cover, detail.title, "第 \(ep.index) 集 / 共 \(detail.episodeCount) 集")
+            return (detail.seriesId, ep.vid, false, cover, detail.title, "第 \(ep.index) 集 / 共 \(detail.episodeCount) 集")
         } else {
             let list = feedDramas[channelIndex] ?? []
             let targetIdx = (feedIndex[channelIndex] ?? 0) + direction
             guard targetIdx >= 0, targetIdx < list.count else { return nil }
             let d = list[targetIdx]
+            let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
+            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: d.seriesId)
+            let resolvedVid = (saved?.vid.isEmpty == false) ? saved!.vid : d.firstVid
+            let hasResume = (saved?.positionMs ?? 0) > 1500
             let sub = d.episodeCount > 0 ? (d.heat.isEmpty ? "共 \(d.episodeCount) 集" : "共 \(d.episodeCount) 集 · 热度 \(d.heat)") : d.heat
-            return (d.seriesId, d.firstVid, d.cover, d.title, sub)
+            return (d.seriesId, resolvedVid, hasResume, d.cover, d.title, sub)
         }
     }
 
-    private func swipeFallbackPreviewPage(seriesId: String, vid: String, title: String, subtitle: String, size: CGSize) -> some View {
-        let firstFrame = FirstFrameCache.shared.cachedImage(seriesId: seriesId, vid: vid)
+    private func swipeFallbackPreviewPage(seriesId: String, vid: String, preferResume: Bool, title: String, subtitle: String, size: CGSize) -> some View {
+        let previewFrame = cachedPreviewImage(seriesId: seriesId, vid: vid, preferResume: preferResume)
         return ZStack {
             RFTheme.bg
-            if let frame = firstFrame {
+            if let frame = previewFrame {
                 Image(uiImage: frame)
                     .resizable()
                     .scaledToFit()
@@ -1012,14 +1017,25 @@ struct PlayerScreenView: View {
 
     // MARK: - Actions & Feed Logic
 
+    private func cachedPreviewImage(seriesId: String, vid: String, preferResume: Bool) -> UIImage? {
+        if preferResume, let resumeImg = FirstFrameCache.shared.cachedResumeImage(seriesId: seriesId, vid: vid) {
+            return resumeImg
+        }
+        return FirstFrameCache.shared.cachedImage(seriesId: seriesId, vid: vid)
+    }
+
     private func cachedPreviewImage(for drama: Drama) -> UIImage? {
         let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
         let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
-        if let sv = saved?.vid, !sv.isEmpty,
-           let img = FirstFrameCache.shared.cachedImage(seriesId: drama.seriesId, vid: sv) {
-            return img
+        let targetVid = (saved?.vid.isEmpty == false) ? saved!.vid : drama.firstVid
+        let preferResume = (saved?.positionMs ?? 0) > 1500
+        if let hit = cachedPreviewImage(seriesId: drama.seriesId, vid: targetVid, preferResume: preferResume) {
+            return hit
         }
-        return FirstFrameCache.shared.cachedImage(seriesId: drama.seriesId, vid: drama.firstVid)
+        if targetVid != drama.firstVid {
+            return FirstFrameCache.shared.cachedImage(seriesId: drama.seriesId, vid: drama.firstVid)
+        }
+        return nil
     }
 
     private func switchChannel(_ idx: Int) {
@@ -1310,8 +1326,10 @@ struct PlayerScreenView: View {
             }
             currentEpisodeIndex = ep.index
             if direction > 0 && deck.standbyMatches(seriesId: detail.seriesId, vid: ep.vid, checkVid: true) {
+                transitionCoverImage = nil
                 deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed)
             } else {
+                transitionCoverImage = cachedPreviewImage(seriesId: detail.seriesId, vid: ep.vid, preferResume: false)
                 player.prepareForTransition()
                 player.loadEpisode(seriesId: detail.seriesId, episode: ep, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
             }

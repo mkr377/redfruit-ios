@@ -450,6 +450,9 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
 
     func saveProgress(syncCloud: Bool) {
         guard !isStandby, !currentSeriesId.isEmpty, !currentVid.isEmpty, durationMs > 0 else { return }
+        if currentMs > 1500, let asset = player.currentItem?.asset {
+            FirstFrameCache.shared.captureResumeFrame(asset: asset, seriesId: currentSeriesId, vid: currentVid, atMs: currentMs)
+        }
         AppState.shared.recordProgress(
             seriesId: currentSeriesId,
             vid: currentVid,
