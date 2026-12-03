@@ -61,18 +61,20 @@ struct MainRootView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Bottom 52pt 3-Tab Navigation Bar
-                VStack(spacing: 0) {
-                    Rectangle()
-                        .fill(app.selectedTab == 0 ? Color.clear : RFTheme.navSep)
-                        .frame(height: 1)
-                    HStack(spacing: 0) {
-                        tabButton(index: 0, icon: "house", label: "首页")
-                        tabButton(index: 1, icon: "magnifyingglass", label: "找剧")
-                        tabButton(index: 2, icon: "bookmark", label: "追剧")
+                // Bottom 52pt 3-Tab Navigation Bar (hidden in fullscreen mode)
+                if !app.isPlayerFullscreen {
+                    VStack(spacing: 0) {
+                        Rectangle()
+                            .fill(app.selectedTab == 0 ? Color.clear : RFTheme.navSep)
+                            .frame(height: 1)
+                        HStack(spacing: 0) {
+                            tabButton(index: 0, icon: "house", label: "首页")
+                            tabButton(index: 1, icon: "magnifyingglass", label: "找剧")
+                            tabButton(index: 2, icon: "bookmark", label: "追剧")
+                        }
+                        .frame(height: 52)
+                        .background(RFTheme.bg)
                     }
-                    .frame(height: 52)
-                    .background(RFTheme.bg)
                 }
             }
             .background(RFTheme.bg.ignoresSafeArea())

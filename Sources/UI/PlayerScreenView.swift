@@ -213,15 +213,19 @@ struct PlayerScreenView: View {
                                         swipeOffsetY = dir > 0 ? -geo.size.height : geo.size.height
                                     }
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
-                                        let nextInfo = adjacentPreviewInfo(direction: dir)
-                                        let canSeamlessSwap = dir > 0 && nextInfo != nil
-                                            && deck.standbyMatches(seriesId: nextInfo!.seriesId, vid: nextInfo!.vid, checkVid: isSeriesMode)
-                                        if !canSeamlessSwap {
-                                            player.prepareForTransition()
+                                        var tx = Transaction()
+                                        tx.disablesAnimations = true
+                                        withTransaction(tx) {
+                                            let nextInfo = adjacentPreviewInfo(direction: dir)
+                                            let canSeamlessSwap = dir > 0 && nextInfo != nil
+                                                && deck.standbyMatches(seriesId: nextInfo!.seriesId, vid: nextInfo!.vid, checkVid: isSeriesMode)
+                                            if !canSeamlessSwap {
+                                                player.prepareForTransition()
+                                            }
+                                            if dir > 0 { stepForward() } else { stepBackward() }
+                                            swipeOffsetY = 0
+                                            isSettlingSwipe = false
                                         }
-                                        swipeOffsetY = 0
-                                        isSettlingSwipe = false
-                                        if dir > 0 { stepForward() } else { stepBackward() }
                                     }
                                 } else {
                                     withAnimation(.easeOut(duration: 0.18)) {
@@ -357,7 +361,9 @@ struct PlayerScreenView: View {
                 }
             }
         }
-        .ignoresSafeArea(.container, edges: isSeriesMode ? .all : .top)
+        .ignoresSafeArea(.container, edges: (isSeriesMode || isFullscreen) ? .all : .top)
+        .statusBarHidden(isFullscreen || isCleanScreen)
+        .persistentSystemOverlays(isFullscreen ? .hidden : .automatic)
         .sheet(item: $navPublisher) { creator in
             PublisherView(creator: creator)
                 .environmentObject(app)
@@ -486,6 +492,19 @@ struct PlayerScreenView: View {
                     .font(.system(size: 26))
                     .foregroundColor(isFav ? RFTheme.gold : RFTheme.text)
                     .frame(width: 50, height: 48)
+            }
+            // Picture-in-Picture (小窗播放)
+            if player.canStartPip {
+                Button {
+                    if !player.togglePip() {
+                        app.showToast("视频缓冲完成后可开启小窗")
+                    }
+                } label: {
+                    Image(systemName: player.isPipActive ? "pip.exit" : "pip.enter")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(RFTheme.text)
+                        .frame(width: 50, height: 44)
+                }
             }
         }
     }
@@ -1247,9 +1266,30 @@ struct PlayerScreenView: View {
                 loadMoreFeedIfNeeded(for: channelIndex)
                 return
             }
+            let nextDrama = list[nextIdx]
             feedIndex[channelIndex] = nextIdx
+            currentDrama = nextDrama
+            currentDetail = nil
+            detailError = nil
             loadMoreFeedIfNeeded(for: channelIndex)
-            Task { await openSeriesDrama(list[nextIdx], wantedEp: nil) }
+            // Synchronous swap if standby is already matched so zero A->B->A->B flicker can happen
+            if deck.standbyMatches(seriesId: nextDrama.seriesId, vid: nextDrama.firstVid, checkVid: false) {
+                let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
+                let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: nextDrama.seriesId)
+                let targetIndex = saved?.episodeIndex ?? 1
+                let preferredQ = RedfruitStore.shared.preferredQuality
+                if let hit = PreloadManager.shared.peek(uid: uid, seriesId: nextDrama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
+                    currentDetail = hit.detail
+                    currentEpisodeIndex = hit.episode.index
+                } else {
+                    currentEpisodeIndex = targetIndex
+                    Task { await ensureCurrentDetailLoaded(for: nextDrama) }
+                }
+                deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed)
+                warmNextPreload()
+            } else {
+                Task { await openSeriesDrama(nextDrama, wantedEp: nil) }
+            }
         }
     }
 
@@ -1267,8 +1307,12 @@ struct PlayerScreenView: View {
             let list = feedDramas[channelIndex] ?? []
             let prevIdx = (feedIndex[channelIndex] ?? 0) - 1
             guard prevIdx >= 0, prevIdx < list.count else { return }
+            let prevDrama = list[prevIdx]
             feedIndex[channelIndex] = prevIdx
-            Task { await openSeriesDrama(list[prevIdx], wantedEp: nil) }
+            currentDrama = prevDrama
+            currentDetail = nil
+            detailError = nil
+            Task { await openSeriesDrama(prevDrama, wantedEp: nil) }
         }
     }
 
@@ -1298,6 +1342,7 @@ struct PlayerScreenView: View {
 
     private func toggleFullscreen(_ enable: Bool) {
         isFullscreen = enable
+        app.isPlayerFullscreen = enable
         OrientationManager.shared.setLandscape(enable)
     }
 }
