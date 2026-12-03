@@ -170,6 +170,7 @@ struct PlayerScreenView: View {
                                         swipeOffsetY = dir > 0 ? -geo.size.height : geo.size.height
                                     }
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                                        player.prepareForTransition()
                                         swipeOffsetY = 0
                                         isSettlingSwipe = false
                                         if dir > 0 { stepForward() } else { stepBackward() }

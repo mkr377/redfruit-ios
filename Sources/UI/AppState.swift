@@ -15,6 +15,7 @@ final class AppState: ObservableObject {
 
     private var toastTask: Task<Void, Never>?
     private var detailCache: [String: Detail] = [:]
+    private var inFlightDetailTasks: [String: Task<Detail, Error>] = [:]
 
     private init() {
         self.account = RedfruitStore.shared.loadState()
@@ -117,9 +118,17 @@ final class AppState: ObservableObject {
 
     func cachedDetail(seriesId: String) async throws -> Detail {
         if let hit = detailCache[seriesId] { return hit }
-        let reg = try await RedfruitApi.ensureRegistered(account)
-        if reg != account { account = reg }
-        let d = try await RedfruitApi.detail(state: account, seriesId: seriesId)
+        if let existing = inFlightDetailTasks[seriesId] {
+            return try await existing.value
+        }
+        let task = Task<Detail, Error> {
+            let reg = try await RedfruitApi.ensureRegistered(account)
+            if reg != account { account = reg }
+            return try await RedfruitApi.detail(state: account, seriesId: seriesId)
+        }
+        inFlightDetailTasks[seriesId] = task
+        defer { inFlightDetailTasks.removeValue(forKey: seriesId) }
+        let d = try await task.value
         detailCache[seriesId] = d
         return d
     }

@@ -136,7 +136,7 @@ final class PreloadManager {
                     return nil
                 }
 
-                let sources = await RedfruitApi.sources(state: state, vid: ep.vid, seriesId: detail.seriesId)
+                let sources = await RedfruitApi.sources(state: state, vid: ep.vid, seriesId: detail.seriesId, allowDeviceRegister: false)
                 if Task.isCancelled || self.isCancelled(job) || sources.isEmpty { return nil }
 
                 let prepared = Prepared(detail: detail, episode: ep, sources: sources)

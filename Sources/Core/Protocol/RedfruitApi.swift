@@ -47,13 +47,18 @@ final class RedfruitApi {
         let headers: [String: String] = [
             "User-Agent": DeviceProfile.ua,
             "Content-Type": "application/octet-stream;tt-data=a",
+            "Accept": "application/json; charset=utf-8,application/x-protobuf",
             "Content-Encoding": "gzip",
-            "Log-Encode-Type": "gzip",
             "X-Tt-Request-Tag": "t=0;n=1",
+            "Log-Encode-Type": "gzip",
             "Lc": "102",
+            "Sdk-Version": "2",
             "Passport-Sdk-Version": "60755",
             "Passport-Sdk-Settings": "device_transfer_s_0,device_transfer_ab_1",
+            "X-SS-DP": DeviceProfile.aid,
             "X-Vc-Bdturing-Sdk-Version": "4.0.3.cn",
+            "X-Tt-Store-Region": "cn",
+            "X-Tt-Store-Region-Src": "did",
             "X-Khronos": String(ts),
             "X-Argus": ByteUtils.base64Encode(ByteUtils.le32(ts)),
             "X-SS-Req-Ticket": String(nowMs),
@@ -68,13 +73,31 @@ final class RedfruitApi {
         return try SessionManager.applyRegistration(state: state, responseBody: resp.body, cookies: cookies)
     }
 
+    private static var registerTask: Task<AccountState, Error>?
+    private static var lastPlaybackRegAttemptMs: Int64 = 0
+
     static func ensureRegistered(_ state: AccountState) async throws -> AccountState {
         if state.session.registered && !state.deviceId.isEmpty && !state.installId.isEmpty {
             return state
         }
-        let reg = try await registerDevice(state: state)
-        RedfruitStore.shared.saveState(reg)
-        return reg
+        lock.lock()
+        if let existing = registerTask {
+            lock.unlock()
+            return try await existing.value
+        }
+        let task = Task<AccountState, Error> {
+            defer {
+                lock.lock()
+                registerTask = nil
+                lock.unlock()
+            }
+            let reg = try await registerDevice(state: state)
+            RedfruitStore.shared.saveState(reg)
+            return reg
+        }
+        registerTask = task
+        lock.unlock()
+        return try await task.value
     }
 
     // MARK: - Signed API Call
@@ -520,29 +543,69 @@ final class RedfruitApi {
     // MARK: - Series Detail & Episodes
 
     static func detail(state: AccountState, seriesId: String) async throws -> Detail {
-        let map = try await batchDetail(state: state, seriesIds: [seriesId])
-        if let d = map[seriesId] { return d }
+        do {
+            let map = try await batchDetail(state: state, seriesIds: [seriesId])
+            if let d = map[seriesId] { return d }
+        } catch {
+            if let fallback = try? await detailViaVideoTab(state: state, seriesId: seriesId) {
+                return fallback
+            }
+            throw error
+        }
+        if let fallback = try? await detailViaVideoTab(state: state, seriesId: seriesId) {
+            return fallback
+        }
         throw NSError(domain: "RedfruitApi", code: 404, userInfo: [NSLocalizedDescriptionKey: "未找到剧集详情"])
+    }
+
+    private static func detailViaVideoTab(state: AccountState, seriesId: String) async throws -> Detail? {
+        let q: [String: String] = [
+            "vs_id_type": "1", "video_series_id": seriesId,
+            "source": "0", "is_horizontal_screen": "false", "screen_width_px": "466"
+        ]
+        let text = try await callText(state: state, path: "/reading/bookapi/video_tab/video_detail/v", query: q)
+        guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let data = root["data"] as? [String: Any] else { return nil }
+        let vdata = (data["video_data"] as? [String: Any])
+            ?? (data["video_detail"] as? [String: Any])
+            ?? data
+        return parseDetailObject(vdata, entry: data, fallbackSeriesId: seriesId)
+    }
+
+    private static func parseDetailObject(_ vdata: [String: Any], entry: [String: Any], fallbackSeriesId: String) -> Detail? {
+        let id = firstNonEmpty(strVal(vdata["series_id_str"]), strVal(vdata["series_id"]), fallbackSeriesId)
+        let title = firstNonEmpty(strVal(vdata["series_title"]), strVal(vdata["title"]))
+        let cover = firstNonEmpty(strVal(vdata["series_cover"]), strVal(vdata["thumb_url"]), strVal(vdata["cover"]))
+        let intro = firstNonEmpty(strVal(vdata["series_intro"]), strVal(vdata["abstract"]))
+        let heat = formatHeat(vdata["hot_score"] ?? vdata["read_count"])
+        let cpName = firstNonEmpty(strVal(vdata["copyright_name"]), strVal(vdata["cp_name"]), strVal(entry["copyright_name"]))
+        let cpId = strVal(vdata["cp_id"])
+
+        var episodes = [Episode]()
+        var seenVids = Set<String>()
+        let rawList = (vdata["video_list"] as? [Any]) ?? (entry["video_list"] as? [Any]) ?? []
+        for (i, item) in rawList.enumerated() {
+            guard let ep = item as? [String: Any] else { continue }
+            let idx = intVal(ep["vid_index"]) ?? (i + 1)
+            let vid = firstNonEmpty(strVal(ep["vid"]), strVal(ep["item_id"]))
+            guard SessionManager.isValidNumericId(vid), idx >= 1, seenVids.insert(vid).inserted else { continue }
+            let durSec = doubleVal(ep["duration"]) ?? 0
+            let durMs = durSec > 10000 ? Int64(durSec) : Int64(durSec * 1000)
+            let disabled = (intVal(ep["disable_play"]) == 1) || (boolVal(ep["disable_play"]) == true)
+            let epTitle = strVal(ep["title"]).isEmpty ? "第\(idx)集" : strVal(ep["title"])
+            episodes.append(Episode(index: idx, vid: vid, title: epTitle, durationMs: durMs, playable: !disabled))
+        }
+        guard !episodes.isEmpty else { return nil }
+        episodes.sort { $0.index < $1.index }
+        let epCount = max(intVal(vdata["episode_cnt"]) ?? episodes.count, episodes.count)
+        return Detail(seriesId: id, title: title, cover: cover, intro: intro, heat: heat, episodeCount: epCount, episodes: episodes, copyrightName: cpName, cpId: cpId)
     }
 
     static func batchDetail(state: AccountState, seriesIds: [String]) async throws -> [String: Detail] {
         guard !seriesIds.isEmpty else { return [:] }
-        let bodyObj: [String: Any] = [
-            "dr_scene": "preload",
-            "series_id": seriesIds.joined(separator: ","),
-            "biz_param": [
-                "detail_page_version": 0,
-                "disable_digg_stat": false,
-                "disable_video_relate_book": false,
-                "device_level": 1,
-                "need_all_video_definition": false,
-                "need_mp4_align": false,
-                "source": 7,
-                "use_os_player": true,
-                "use_server_dns": false
-            ]
-        ]
-        let bodyStr = String(decoding: try JSONSerialization.data(withJSONObject: bodyObj), as: UTF8.self)
+        // Deterministic key ordering matching Android Api.detail
+        let joinedIds = seriesIds.joined(separator: ",")
+        let bodyStr = "{\"dr_scene\":\"preload\",\"series_id\":\"\(joinedIds)\",\"biz_param\":{\"detail_page_version\":0,\"disable_digg_stat\":false,\"disable_video_relate_book\":false,\"device_level\":1,\"need_all_video_definition\":false,\"need_mp4_align\":false,\"source\":7,\"use_os_player\":true,\"use_server_dns\":false}}"
         let text = try await callText(state: state, path: "/novel/player/multi_video_detail/preload/v1", body: bodyStr)
         guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let data = root["data"] as? [String: Any] else { return [:] }
@@ -550,34 +613,10 @@ final class RedfruitApi {
         var out = [String: Detail]()
         for (sid, val) in data {
             guard let entry = val as? [String: Any],
-                  let vdata = (entry["video_data"] as? [String: Any]) ?? entry as [String: Any]? else { continue }
-            let id = firstNonEmpty(strVal(vdata["series_id_str"]), strVal(vdata["series_id"]), sid)
-            let title = firstNonEmpty(strVal(vdata["series_title"]), strVal(vdata["title"]))
-            let cover = firstNonEmpty(strVal(vdata["series_cover"]), strVal(vdata["thumb_url"]))
-            let intro = firstNonEmpty(strVal(vdata["series_intro"]), strVal(vdata["abstract"]))
-            let heat = formatHeat(vdata["hot_score"] ?? vdata["read_count"])
-            let cpName = firstNonEmpty(strVal(vdata["copyright_name"]), strVal(vdata["cp_name"]))
-            let cpId = strVal(vdata["cp_id"])
-
-            var episodes = [Episode]()
-            var seenVids = Set<String>()
-            let rawList = (vdata["video_list"] as? [Any]) ?? []
-            for (i, item) in rawList.enumerated() {
-                guard let ep = item as? [String: Any] else { continue }
-                let idx = intVal(ep["vid_index"]) ?? (i + 1)
-                let vid = firstNonEmpty(strVal(ep["vid"]), strVal(ep["item_id"]))
-                guard SessionManager.isValidNumericId(vid), idx >= 1, seenVids.insert(vid).inserted else { continue }
-                let durSec = doubleVal(ep["duration"]) ?? 0
-                let durMs = durSec > 10000 ? Int64(durSec) : Int64(durSec * 1000)
-                let disabled = (intVal(ep["disable_play"]) == 1) || (boolVal(ep["disable_play"]) == true)
-                let epTitle = strVal(ep["title"]).isEmpty ? "第\(idx)集" : strVal(ep["title"])
-                episodes.append(Episode(index: idx, vid: vid, title: epTitle, durationMs: durMs, playable: !disabled))
-            }
-            episodes.sort { $0.index < $1.index }
-            let epCount = max(intVal(vdata["episode_cnt"]) ?? episodes.count, episodes.count)
-            let detail = Detail(seriesId: id, title: title, cover: cover, intro: intro, heat: heat, episodeCount: epCount, episodes: episodes, copyrightName: cpName, cpId: cpId)
-            out[id] = detail
-            if sid != id { out[sid] = detail }
+                  let vdata = (entry["video_data"] as? [String: Any]) ?? entry as [String: Any]?,
+                  let detail = parseDetailObject(vdata, entry: entry, fallbackSeriesId: sid) else { continue }
+            out[detail.seriesId] = detail
+            if sid != detail.seriesId { out[sid] = detail }
         }
         return out
     }
@@ -673,7 +712,7 @@ final class RedfruitApi {
 
     // MARK: - Playback Sources (App 9-Route + Fresh Anonymous + Web Fallback)
 
-    static func sources(state: AccountState, vid: String, seriesId: String) async -> [MediaSource] {
+    static func sources(state: AccountState, vid: String, seriesId: String, allowDeviceRegister: Bool = true) async -> [MediaSource] {
         let owner = state.uid.isEmpty ? "guest" : state.uid
         var candidates: [AccountState] = []
         if let saved = RedfruitStore.shared.loadPlaybackState(owner: owner), saved.session.registered {
@@ -692,12 +731,19 @@ final class RedfruitApi {
                 return res
             }
         }
-        // Lazy-register fresh anonymous device
-        if let fresh = try? await registerDevice(state: SessionManager.newEmptyState()) {
-            let res = await PlayerPlayback.shared.fetchAppSources(anonState: fresh, vid: vid, seriesId: seriesId)
-            if !res.isEmpty {
-                RedfruitStore.shared.savePlaybackState(fresh, owner: owner)
-                return res
+        // Only allow a fresh anonymous device registration in foreground & with a strict 60s cooldown (matching Android refreshPlaybackDevice)
+        if allowDeviceRegister {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            lock.lock()
+            let canReg = (nowMs - lastPlaybackRegAttemptMs) >= 60_000
+            if canReg { lastPlaybackRegAttemptMs = nowMs }
+            lock.unlock()
+            if canReg, let fresh = try? await registerDevice(state: SessionManager.newEmptyState()) {
+                let res = await PlayerPlayback.shared.fetchAppSources(anonState: fresh, vid: vid, seriesId: seriesId)
+                if !res.isEmpty {
+                    RedfruitStore.shared.savePlaybackState(fresh, owner: owner)
+                    return res
+                }
             }
         }
         // Web DASH / legacy fallback

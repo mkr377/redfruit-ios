@@ -203,6 +203,14 @@ final class MedusaV5 {
         lock.unlock()
     }
 
+    static func clearSdiToken(did: String, iid: String, cdid: String) {
+        let key = "\(did):\(iid):\(cdid)"
+        lock.lock()
+        sdiCache.removeValue(forKey: key)
+        sdiOrder.removeAll { $0 == key }
+        lock.unlock()
+    }
+
     static func ensureSdiToken(
         did: String, iid: String, cdid: String,
         transport: (String, [String: String], [UInt8]) async throws -> (Int, [UInt8])

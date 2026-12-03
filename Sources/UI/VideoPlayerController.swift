@@ -417,6 +417,17 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         }
     }
 
+    /// Immediately clears the displayed video frame when committing a swipe transition
+    /// so the previous episode/drama never flashes back at y = 0.
+    func prepareForTransition() {
+        loadTask?.cancel()
+        cleanupPlayback()
+        isError = false
+        isLoading = true
+        statusText = "正在缓冲…"
+        scheduleSpinner()
+    }
+
     func shutdown() {
         saveProgress(syncCloud: true)
         loadTask?.cancel()
