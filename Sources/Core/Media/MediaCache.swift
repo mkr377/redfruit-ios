@@ -127,17 +127,21 @@ final class BlockMediaCache: MediaStreamSource {
 
     func prepare() async throws {
         try await ensureBlock(0)
+        let tot = totalSize
+        guard tot > 0 else {
+            throw NSError(domain: "BlockMediaCache", code: 4, userInfo: [NSLocalizedDescriptionKey: "无法获取视频总大小"])
+        }
         if keyBytes != nil {
-            var loaded = min(Int(totalSize), Self.blockSize)
+            var loaded = min(Int(tot), Self.blockSize)
             var moovEnd = -1
-            while loaded <= Cenc.maxMoovBytes {
+            while loaded > 0 && loaded <= Cenc.maxMoovBytes {
                 let blockIdx = (loaded - 1) / Self.blockSize
                 for b in 0...blockIdx { try await ensureBlock(b) }
                 let head = readRawDisk(position: 0, length: loaded)
-                moovEnd = try Cenc.findMoovEnd(head, total: totalSize)
+                moovEnd = try Cenc.findMoovEnd(head, total: tot)
                 if moovEnd > 0 { break }
-                if Int64(loaded) >= totalSize { break }
-                loaded = min(Int(totalSize), loaded + Self.blockSize)
+                if Int64(loaded) >= tot { break }
+                loaded = min(Int(tot), loaded + Self.blockSize)
             }
             guard moovEnd > 0 else {
                 throw NSError(domain: "BlockMediaCache", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法定位加密 MP4 moov"])

@@ -143,11 +143,12 @@ struct PlayerScreenView: View {
                                 }
                                 Spacer()
                             }
-                            .padding(.top, max(geo.safeAreaInsets.top, 10))
+                            .padding(.top, topBarPadding(geo))
                             .background(RFTheme.scrimTop)
                         } else {
                             homeTopChannelBar
-                                .padding(.top, max(geo.safeAreaInsets.top, 8))
+                                .padding(.top, topBarPadding(geo) + 4)
+                                .background(RFTheme.scrimTop)
                         }
                         Spacer()
                     }
@@ -272,6 +273,11 @@ struct PlayerScreenView: View {
 
     // MARK: - Subviews
 
+    private func topBarPadding(_ geo: GeometryProxy) -> CGFloat {
+        let inset = max(geo.safeAreaInsets.top, RFTheme.windowTopSafeArea)
+        return inset > 0 ? inset + 2 : 10
+    }
+
     private var homeTopChannelBar: some View {
         HStack(spacing: 0) {
             ForEach(0..<channels.count, id: \.self) { idx in
@@ -289,9 +295,8 @@ struct PlayerScreenView: View {
             }
         }
         .padding(.horizontal, 56)
-        .padding(.top, 8)
+        .padding(.top, 4)
         .padding(.bottom, 10)
-        .background(RFTheme.scrimTop)
     }
 
     private var centerOverlays: some View {

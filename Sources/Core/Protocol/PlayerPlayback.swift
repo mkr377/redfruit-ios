@@ -128,7 +128,7 @@ final class PlayerPlayback {
         let idKey = identityKey(state)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let routes = orderedRoutes(for: idKey, nowMs: nowMs)
-        let deadline = Date().addingTimeInterval(15.0)
+        let deadline = Date().addingTimeInterval(8.5)
 
         for route in routes {
             if Date() >= deadline || Task.isCancelled { break }
@@ -206,7 +206,7 @@ final class PlayerPlayback {
             ]
             for (k, v) in signed.headers { headers[k] = v }
             let url = "https://\(host)/novel/player/multi_video_model/player/v1?\(signed.query)"
-            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: gzBody, timeoutSeconds: 8)
+            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: gzBody, timeoutSeconds: 4)
             return (resp, MedusaV5.uaSession)
 
         case 7, 8:
@@ -218,7 +218,7 @@ final class PlayerPlayback {
             ]
             for (k, v) in signed.headers { headers[k] = v }
             let url = "https://\(host)/reading/bookapi/video_tab/multi_video_model/v1/?\(signed.query)"
-            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: nil, timeoutSeconds: 8)
+            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: nil, timeoutSeconds: 4)
             return (resp, DeviceProfile.ua)
 
         case 6:
@@ -235,7 +235,7 @@ final class PlayerPlayback {
             var headers = RedfruitApi.commonSignedHeaders(state: state, signed: sig, isPost: true)
             headers.removeValue(forKey: "X-Tt-Token")
             let url = "https://api5-normal-lq.fqnovel.com/novel/player/multi_video_model/v1/?\(sig.query)"
-            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 8)
+            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 4)
             return (resp, DeviceProfile.ua)
 
         case 2:
@@ -262,7 +262,7 @@ final class PlayerPlayback {
             ]
             for (k, v) in sig { headers[k] = v }
             let url = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/?\(q)"
-            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 8)
+            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 4)
             return (resp, DeviceProfile.ua)
 
         case 3:
@@ -291,7 +291,7 @@ final class PlayerPlayback {
             ]
             for (k, v) in sig { headers[k] = v }
             let url = "https://api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/?\(q)"
-            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 8)
+            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 4)
             return (resp, DeviceProfile.ua)
 
         case 4:
@@ -307,7 +307,7 @@ final class PlayerPlayback {
             var headers = RedfruitApi.commonSignedHeaders(state: state, signed: sig, isPost: true)
             headers.removeValue(forKey: "X-Tt-Token")
             let url = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/preload/v1?\(sig.query)"
-            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 8)
+            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 4)
             return (resp, DeviceProfile.ua)
 
         case 5:
@@ -325,7 +325,7 @@ final class PlayerPlayback {
             var headers = RedfruitApi.commonSignedHeaders(state: state, signed: sig, isPost: false)
             headers.removeValue(forKey: "X-Tt-Token")
             let url = "https://api5-normal-lq.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v/?\(sig.query)"
-            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: nil, timeoutSeconds: 8)
+            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: nil, timeoutSeconds: 4)
             return (resp, DeviceProfile.ua)
 
         default:
@@ -513,7 +513,7 @@ final class PlayerPlayback {
         do {
             try RedfruitHttp.assertHost(recipe, allowed: ["vas-lf-x.snssdk.com", "vas-hl-x.snssdk.com"])
             let headers = ["User-Agent": DeviceProfile.uaPlayer, "Accept": "application/json"]
-            let resp = try await RedfruitHttp.request(url: recipe, headers: headers, body: nil, timeoutSeconds: 8)
+            let resp = try await RedfruitHttp.request(url: recipe, headers: headers, body: nil, timeoutSeconds: 4)
             guard resp.status == 200 else { return [] }
             var extra = parseFallbackBody(resp.body, videoModelId: videoModelId, userAgent: userAgent)
 
@@ -525,7 +525,7 @@ final class PlayerPlayback {
                 let hevcUrl = fallbackHevcRecipe(recipe)
                 if hevcUrl != recipe {
                     try RedfruitHttp.assertHost(hevcUrl, allowed: ["vas-lf-x.snssdk.com", "vas-hl-x.snssdk.com"])
-                    let hResp = try await RedfruitHttp.request(url: hevcUrl, headers: headers, body: nil, timeoutSeconds: 8)
+                    let hResp = try await RedfruitHttp.request(url: hevcUrl, headers: headers, body: nil, timeoutSeconds: 4)
                     if hResp.status == 200 {
                         let hevcList = parseFallbackBody(hResp.body, videoModelId: videoModelId, userAgent: userAgent)
                         for s in hevcList where !extra.contains(where: { $0.quality == s.quality && $0.codecFamily == s.codecFamily }) {

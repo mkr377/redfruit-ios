@@ -1,211 +1,154 @@
 import Foundation
-import Network
+import AVFoundation
+import UniformTypeIdentifiers
 import UIKit
 
-final class LocalMediaProxy {
-    static let shared = LocalMediaProxy()
+/// Native iOS AVAssetResourceLoaderDelegate backed by MediaStreamSource.
+/// Avoids local TCP loopback sockets (NWListener) which can stall under iOS/LiveContainer sandboxes.
+final class RedfruitResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
+    static let scheme = "redfruit-media"
 
-    private let queue = DispatchQueue(label: "com.redfruit.media.proxy", qos: .userInitiated)
+    private let source: MediaStreamSource
+    private let queue = DispatchQueue(label: "com.redfruit.media.loader", qos: .userInitiated)
     private let lock = NSLock()
-    private var listener: NWListener?
-    private var port: UInt16 = 0
-    private var sources: [String: MediaStreamSource] = [:]
+    private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var isClosed = false
 
-    private init() {}
-
-    func ensureStarted() throws -> UInt16 {
-        lock.lock()
-        if listener != nil && port > 0 {
-            let p = port
-            lock.unlock()
-            return p
-        }
-        lock.unlock()
-
-        let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-        let newListener = try NWListener(using: params)
-        let readySem = DispatchSemaphore(value: 0)
-        var boundPort: UInt16 = 0
-
-        newListener.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready:
-                boundPort = newListener.port?.rawValue ?? 0
-                readySem.signal()
-            case .failed, .cancelled:
-                self?.lock.lock()
-                if self?.listener === newListener {
-                    self?.listener = nil
-                    self?.port = 0
-                }
-                self?.lock.unlock()
-                readySem.signal()
-            default:
-                break
-            }
-        }
-
-        newListener.newConnectionHandler = { [weak self] conn in
-            self?.handleConnection(conn)
-        }
-        newListener.start(queue: queue)
-        _ = readySem.wait(timeout: .now() + 3.0)
-
-        guard boundPort > 0 else {
-            newListener.cancel()
-            throw NSError(domain: "LocalMediaProxy", code: 1, userInfo: [NSLocalizedDescriptionKey: "本地播放代理启动失败"])
-        }
-        lock.lock()
-        self.listener = newListener
-        self.port = boundPort
-        lock.unlock()
-        return boundPort
+    init(source: MediaStreamSource) {
+        self.source = source
+        super.init()
     }
 
-    func register(source: MediaStreamSource) throws -> (token: String, url: URL) {
-        let p = try ensureStarted()
-        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    func makeAsset(token: String) -> AVURLAsset {
+        let url = URL(string: "\(Self.scheme)://media/\(token).mp4")!
+        let asset = AVURLAsset(url: url)
+        asset.resourceLoader.setDelegate(self, queue: queue)
+        return asset
+    }
+
+    func close() {
         lock.lock()
-        sources[token] = source
+        isClosed = true
+        let tasks = activeTasks.values
+        activeTasks.removeAll()
         lock.unlock()
-        let url = URL(string: "http://127.0.0.1:\(p)/media/\(token).mp4")!
-        return (token, url)
+        for t in tasks { t.cancel() }
+        source.close()
     }
 
-    func unregister(token: String) {
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
+    ) -> Bool {
         lock.lock()
-        let src = sources.removeValue(forKey: token)
+        let closed = isClosed
         lock.unlock()
-        src?.close()
-    }
-
-    private func handleConnection(_ conn: NWConnection) {
-        conn.start(queue: queue)
-        receiveRequest(conn: conn, buffer: Data())
-    }
-
-    private func receiveRequest(conn: NWConnection, buffer: Data) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
-            guard let self = self else { conn.cancel(); return }
-            if error != nil { conn.cancel(); return }
-            var acc = buffer
-            if let data = data { acc.append(data) }
-            let sep = Data("\r\n\r\n".utf8)
-            if let range = acc.range(of: sep) {
-                let headerStr = String(decoding: acc[..<range.lowerBound], as: UTF8.self)
-                Task { await self.serve(conn: conn, headerText: headerStr) }
-            } else if isComplete || acc.count > 32768 {
-                conn.cancel()
-            } else {
-                self.receiveRequest(conn: conn, buffer: acc)
-            }
-        }
-    }
-
-    private func serve(conn: NWConnection, headerText: String) async {
-        let lines = headerText.components(separatedBy: "\r\n")
-        guard let reqLine = lines.first else { conn.cancel(); return }
-        let parts = reqLine.split(separator: " ")
-        guard parts.count >= 2 else { conn.cancel(); return }
-        let method = String(parts[0]).uppercased()
-        let path = String(parts[1])
-
-        guard path.hasPrefix("/media/"), path.hasSuffix(".mp4") else {
-            sendSimple(conn: conn, status: "404 Not Found")
-            return
-        }
-        let token = String(path.dropFirst(7).dropLast(4))
-        lock.lock()
-        let source = sources[token]
-        lock.unlock()
-        guard let src = source else {
-            sendSimple(conn: conn, status: "404 Not Found")
-            return
+        guard !closed else {
+            loadingRequest.finishLoading(with: NSError(domain: "RedfruitResourceLoader", code: -1, userInfo: [NSLocalizedDescriptionKey: "播放器已关闭"]))
+            return true
         }
 
-        let total = src.totalSize
+        let total = source.totalSize
         guard total > 0 else {
-            sendSimple(conn: conn, status: "503 Service Unavailable")
-            return
+            loadingRequest.finishLoading(with: NSError(domain: "RedfruitResourceLoader", code: -2, userInfo: [NSLocalizedDescriptionKey: "媒体大小无效"]))
+            return true
         }
 
-        var rangeHeader: String?
-        for line in lines.dropFirst() {
-            if line.lowercased().hasPrefix("range:") {
-                rangeHeader = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-                break
+        if let info = loadingRequest.contentInformationRequest {
+            info.contentType = UTType.mpeg4Movie.identifier
+            info.contentLength = total
+            info.isByteRangeAccessSupported = true
+        }
+
+        guard let dataRequest = loadingRequest.dataRequest else {
+            loadingRequest.finishLoading()
+            return true
+        }
+
+        let reqId = ObjectIdentifier(loadingRequest)
+        let startOffset = dataRequest.currentOffset > 0 ? dataRequest.currentOffset : dataRequest.requestedOffset
+        let endOffset: Int64
+        if dataRequest.requestsAllDataToEndOfResource {
+            endOffset = total - 1
+        } else {
+            let reqLen = Int64(dataRequest.requestedLength)
+            guard reqLen > 0 else {
+                loadingRequest.finishLoading()
+                return true
+            }
+            endOffset = min(total - 1, dataRequest.requestedOffset + reqLen - 1)
+        }
+
+        guard startOffset >= 0 && startOffset <= endOffset && endOffset < total else {
+            loadingRequest.finishLoading(with: NSError(domain: "RedfruitResourceLoader", code: 416, userInfo: [NSLocalizedDescriptionKey: "请求区间越界"]))
+            return true
+        }
+
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.lock.lock()
+                self.activeTasks.removeValue(forKey: reqId)
+                self.lock.unlock()
+            }
+            var cursor = startOffset
+            let chunkMax = 65536
+            while cursor <= endOffset {
+                if Task.isCancelled || loadingRequest.isCancelled { return }
+                let want = Int(min(Int64(chunkMax), endOffset - cursor + 1))
+                do {
+                    let bytes = try await self.source.readAt(position: cursor, length: want)
+                    if Task.isCancelled || loadingRequest.isCancelled { return }
+                    if bytes.isEmpty {
+                        self.queue.async {
+                            if !loadingRequest.isCancelled {
+                                loadingRequest.finishLoading(with: NSError(domain: "RedfruitResourceLoader", code: -3, userInfo: [NSLocalizedDescriptionKey: "媒体流提前结束"]))
+                            }
+                        }
+                        return
+                    }
+                    cursor += Int64(bytes.count)
+                    let payload = Data(bytes)
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        self.queue.async {
+                            if !loadingRequest.isCancelled {
+                                dataRequest.respond(with: payload)
+                            }
+                            cont.resume()
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled || loadingRequest.isCancelled { return }
+                    self.queue.async {
+                        if !loadingRequest.isCancelled {
+                            loadingRequest.finishLoading(with: error)
+                        }
+                    }
+                    return
+                }
+            }
+            self.queue.async {
+                if !loadingRequest.isCancelled {
+                    loadingRequest.finishLoading()
+                }
             }
         }
 
-        var start: Int64 = 0
-        var end: Int64 = total - 1
-        var isPartial = false
-        if let rh = rangeHeader, rh.lowercased().hasPrefix("bytes=") {
-            isPartial = true
-            let spec = String(rh.dropFirst(6)).split(separator: ",").first.map(String.init) ?? ""
-            let bounds = spec.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
-            if bounds.count == 2 {
-                if let s = Int64(bounds[0]) { start = s }
-                if !bounds[1].isEmpty, let e = Int64(bounds[1]) { end = min(e, total - 1) }
-            }
-        }
-        guard start >= 0 && start <= end && end < total else {
-            sendSimple(conn: conn, status: "416 Range Not Satisfiable")
-            return
-        }
-
-        let length = end - start + 1
-        var respHeader = isPartial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
-        respHeader += "Content-Type: video/mp4\r\n"
-        respHeader += "Accept-Ranges: bytes\r\n"
-        if isPartial {
-            respHeader += "Content-Range: bytes \(start)-\(end)/\(total)\r\n"
-        }
-        respHeader += "Content-Length: \(length)\r\n"
-        respHeader += "Connection: close\r\n\r\n"
-
-        let headerData = Data(respHeader.utf8)
-        if method == "HEAD" {
-            conn.send(content: headerData, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-                conn.cancel()
-            })
-            return
-        }
-
-        guard await sendChunk(conn: conn, data: headerData, isFinal: false) else {
-            conn.cancel(); return
-        }
-
-        var cursor = start
-        let chunkMax = 65536
-        while cursor <= end {
-            let want = Int(min(Int64(chunkMax), end - cursor + 1))
-            guard let bytes = try? await src.readAt(position: cursor, length: want), !bytes.isEmpty else {
-                conn.cancel(); return
-            }
-            cursor += Int64(bytes.count)
-            let isLast = cursor > end
-            guard await sendChunk(conn: conn, data: Data(bytes), isFinal: isLast) else {
-                conn.cancel(); return
-            }
-        }
+        lock.lock()
+        activeTasks[reqId] = task
+        lock.unlock()
+        return true
     }
 
-    private func sendSimple(conn: NWConnection, status: String) {
-        let msg = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        conn.send(content: Data(msg.utf8), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-            conn.cancel()
-        })
-    }
-
-    private func sendChunk(conn: NWConnection, data: Data, isFinal: Bool) async -> Bool {
-        await withCheckedContinuation { cont in
-            let ctx: NWConnection.ContentContext = isFinal ? .finalMessage : .defaultMessage
-            conn.send(content: data, contentContext: ctx, isComplete: isFinal, completion: .contentProcessed { err in
-                cont.resume(returning: err == nil)
-            })
-        }
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        didCancel loadingRequest: AVAssetResourceLoadingRequest
+    ) {
+        let reqId = ObjectIdentifier(loadingRequest)
+        lock.lock()
+        let task = activeTasks.removeValue(forKey: reqId)
+        lock.unlock()
+        task?.cancel()
     }
 }
 

@@ -627,7 +627,10 @@ final class RedfruitApi {
             candidates.append(saved)
         }
         if state.session.registered {
-            candidates.append(SessionManager.anonymousPlayback(state))
+            let anon = SessionManager.anonymousPlayback(state)
+            if !candidates.contains(where: { $0.deviceId == anon.deviceId && $0.installId == anon.installId }) {
+                candidates.append(anon)
+            }
         }
         for cand in candidates {
             let res = await PlayerPlayback.shared.fetchAppSources(anonState: cand, vid: vid, seriesId: seriesId)

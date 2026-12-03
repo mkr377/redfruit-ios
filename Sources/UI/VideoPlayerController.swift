@@ -19,13 +19,14 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     let player = AVPlayer()
     var onEpisodeFinished: (() -> Void)?
 
-    private var activeToken: String?
+    private var activeLoader: RedfruitResourceLoader?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
     private var sizeObserver: NSKeyValueObservation?
     private var rateObserver: NSKeyValueObservation?
     private var spinnerTask: Task<Void, Never>?
+    private var readyTimeoutTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
     private var pipController: AVPictureInPictureController?
 
@@ -105,7 +106,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         self.currentSource = nil
         self.isError = false
         self.isLoading = true
-        self.statusText = "正在加载…"
+        self.statusText = "正在获取片源…"
         scheduleSpinner()
 
         loadTask = Task { [weak self] in
@@ -144,6 +145,9 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
 
     private func startSource(_ source: MediaSource, seekMs: Int64) async {
         currentSource = source
+        statusText = "正在缓冲 \(source.definition)…"
+        readyTimeoutTask?.cancel()
+        readyTimeoutTask = nil
         do {
             let stream: MediaStreamSource
             if source.isWeb {
@@ -154,11 +158,12 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
             try await stream.prepare()
             if Task.isCancelled { stream.close(); return }
 
-            let (token, proxyUrl) = try LocalMediaProxy.shared.register(source: stream)
-            if let old = activeToken { LocalMediaProxy.shared.unregister(token: old) }
-            activeToken = token
+            let loader = RedfruitResourceLoader(source: stream)
+            let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            let asset = loader.makeAsset(token: token)
+            if let old = activeLoader { old.close() }
+            activeLoader = loader
 
-            let asset = AVURLAsset(url: proxyUrl)
             let item = AVPlayerItem(asset: asset)
             item.preferredForwardBufferDuration = 3.0
             item.audioTimePitchAlgorithm = .spectral
@@ -167,6 +172,14 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
             player.replaceCurrentItem(with: item)
             if wantedPlaying {
                 player.playImmediately(atRate: speed)
+            }
+
+            readyTimeoutTask = Task { [weak self, weak item] in
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                guard let self = self, let it = item, !Task.isCancelled else { return }
+                if it.status != .readyToPlay && self.isLoading {
+                    await self.recoverFromError(source: source, message: "视频加载超时")
+                }
             }
         } catch {
             if Task.isCancelled { return }
@@ -184,6 +197,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
                 guard let self = self else { return }
                 switch it.status {
                 case .readyToPlay:
+                    self.readyTimeoutTask?.cancel(); self.readyTimeoutTask = nil
                     let dur = it.duration.seconds
                     if dur.isFinite && dur > 0 { self.durationMs = Int64(dur * 1000) }
                     if seekMs > 300 {
@@ -198,6 +212,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
                     self.statusText = nil
                     self.isError = false
                 case .failed:
+                    self.readyTimeoutTask?.cancel(); self.readyTimeoutTask = nil
                     if let src = self.currentSource {
                         await self.recoverFromError(source: src, message: it.error?.localizedDescription ?? "播放失败")
                     } else {
@@ -362,14 +377,15 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
 
     func cleanupPlayback() {
         stopSpinner()
+        readyTimeoutTask?.cancel(); readyTimeoutTask = nil
         statusObserver?.invalidate(); statusObserver = nil
         sizeObserver?.invalidate(); sizeObserver = nil
         if let e = endObserver { NotificationCenter.default.removeObserver(e); endObserver = nil }
         player.pause()
         player.replaceCurrentItem(with: nil)
-        if let tok = activeToken {
-            LocalMediaProxy.shared.unregister(token: tok)
-            activeToken = nil
+        if let loader = activeLoader {
+            loader.close()
+            activeLoader = nil
         }
     }
 

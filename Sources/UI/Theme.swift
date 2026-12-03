@@ -57,6 +57,13 @@ enum RFTheme {
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%d:%02d", m, s)
     }
+
+    static var windowTopSafeArea: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let keyWin = active?.windows.first { $0.isKeyWindow } ?? active?.windows.first
+        return keyWin?.safeAreaInsets.top ?? 0
+    }
 }
 
 extension Color {
