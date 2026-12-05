@@ -40,6 +40,7 @@ struct PlayerScreenView: View {
     @State private var showQualityPopup: Bool = false
     @State private var isDraggingSeek: Bool = false
     @State private var dragSeekFraction: Double = 0
+    @State private var externalSeekStartFraction: Double = 0
     @State private var seekThumbImage: UIImage? = nil
     @State private var seekThumbTask: Task<Void, Never>? = nil
     @State private var latestSeekSec: Double = -1
@@ -200,11 +201,11 @@ struct PlayerScreenView: View {
                             }
                     )
                     .simultaneousGesture(
-                        DragGesture(minimumDistance: 12)
+                        DragGesture(minimumDistance: 12, coordinateSpace: .global)
                             .onChanged { val in
                                 guard !showEpisodeSheet && !showIntroSheet && !isDraggingSeek && !isSettlingSwipe else { return }
                                 // Exclude bottom progress bar touch zone
-                                if val.startLocation.y > geo.size.height - (isSeriesMode ? 44 : 26) { return }
+                                if val.startLocation.y > geo.frame(in: .global).maxY - (isSeriesMode ? 44 : 26) { return }
                                 let dx = val.translation.width
                                 let dy = val.translation.height
                                 if lockedSwipeAxis == 0 {
@@ -277,12 +278,13 @@ struct PlayerScreenView: View {
                                         } else if isSeriesMode {
                                             isSettlingSwipe = true
                                             player.pause()
-                                            withAnimation(.easeOut(duration: 0.16)) {
+                                            let remain = max(0, geo.size.width - swipeBackOffsetX)
+                                            let dur = max(0.10, min(0.18, Double(remain / max(1, geo.size.width) * 0.22)))
+                                            withAnimation(.easeOut(duration: dur)) {
                                                 swipeBackOffsetX = geo.size.width
                                             }
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + dur) {
                                                 isSettlingSwipe = false
-                                                swipeBackOffsetX = 0
                                                 warmStandbyTask?.cancel()
                                                 warmStandbyTask = nil
                                                 cancelSeekDrag()
@@ -481,7 +483,7 @@ struct PlayerScreenView: View {
                     VStack {
                         Spacer()
                         progressBarView(width: geo.size.width)
-                            .padding(.bottom, isSeriesMode ? max(geo.safeAreaInsets.bottom, 8) : -12)
+                            .padding(.bottom, isSeriesMode ? max(geo.safeAreaInsets.bottom, 8) : 0)
                     }
                     .offset(x: swipeOffsetX, y: swipeOffsetY)
                     .zIndex(10)
@@ -513,6 +515,7 @@ struct PlayerScreenView: View {
                     introSheetOverlay(drama: drama, height: geo.size.height * 0.65)
                 }
             }
+            .shadow(color: swipeBackOffsetX > 0 ? Color.black.opacity(0.45) : .clear, radius: 12, x: -4, y: 0)
             .offset(x: swipeBackOffsetX)
         }
         .ignoresSafeArea(.container, edges: isSeriesMode ? .all : .top)
@@ -535,12 +538,22 @@ struct PlayerScreenView: View {
                     Task { await openSeriesDrama(d, wantedEp: initialEpisodeIndex, wantedStartMs: initialStartMs) }
                 }
             } else {
+                app.onHomeNavSeekBegin = { beginExternalRelativeSeek() }
+                app.onHomeNavSeekChange = { dx, w in updateExternalRelativeSeek(deltaX: dx, width: w) }
+                app.onHomeNavSeekEnd = { dx, w in endExternalRelativeSeek(deltaX: dx, width: w) }
+                app.onHomeNavSeekCancel = { cancelSeekDrag() }
                 Task { await ensureFeedLoaded(for: channelIndex) }
             }
         }
         .onDisappear {
             cancelSeekDrag()
-            if !isSeriesMode { app.isPlayerGestureActive = false }
+            if !isSeriesMode {
+                app.isPlayerGestureActive = false
+                app.onHomeNavSeekBegin = nil
+                app.onHomeNavSeekChange = nil
+                app.onHomeNavSeekEnd = nil
+                app.onHomeNavSeekCancel = nil
+            }
             warmStandbyTask?.cancel()
             warmStandbyTask = nil
             if isFullscreen { toggleFullscreen(false) }
@@ -736,7 +749,7 @@ struct PlayerScreenView: View {
         let barW = isSeriesMode ? max(1, width - 32) : max(1, width)
         let previewMs = Int64(Double(max(player.durationMs, 0)) * frac)
         let thumbCenterX = max(56, min(barW - 56, barW * frac))
-        let touchH: CGFloat = isSeriesMode ? 36 : 32
+        let touchH: CGFloat = isSeriesMode ? 36 : 24
         return ZStack(alignment: .bottomLeading) {
             if isDraggingSeek && player.durationMs > 0 {
                 VStack(spacing: 6) {
@@ -762,7 +775,7 @@ struct PlayerScreenView: View {
                 .allowsHitTesting(false)
             }
 
-            // On Home mode, 32pt touch zone spans 20pt above + 12pt below the seam (centered on the bar without overlapping "观看全集" or triggering nav tabs)
+            // Compact touch target above the bar; horizontal drags on the bottom nav below are bridged via AppState (matching Android PlayerRootLayout)
             Color.clear.frame(width: barW, height: touchH)
             ZStack(alignment: .leading) {
                 Rectangle()
@@ -776,7 +789,7 @@ struct PlayerScreenView: View {
                     .frame(width: isDraggingSeek ? 14 : 8, height: isDraggingSeek ? 14 : 8)
                     .offset(x: max(0, min(barW - (isDraggingSeek ? 14 : 8), barW * frac - (isDraggingSeek ? 7 : 4))))
             }
-            .padding(.bottom, isSeriesMode ? 8 : 14)
+            .padding(.bottom, isSeriesMode ? 8 : 2)
         }
         .frame(width: barW, height: touchH, alignment: .bottomLeading)
         .contentShape(Rectangle())
@@ -812,6 +825,41 @@ struct PlayerScreenView: View {
                     seekThumbImage = nil
                 }
         )
+    }
+
+    private func beginExternalRelativeSeek() {
+        guard !isSeriesMode && isTabActive && !showEpisodeSheet && !showIntroSheet && player.durationMs > 0 else { return }
+        externalSeekStartFraction = min(max(Double(player.currentMs) / Double(player.durationMs), 0), 1)
+        dragSeekFraction = externalSeekStartFraction
+        if !isDraggingSeek {
+            isDraggingSeek = true
+            player.beginSeek()
+        }
+        requestSeekThumbnail(fraction: dragSeekFraction)
+    }
+
+    private func updateExternalRelativeSeek(deltaX: CGFloat, width: CGFloat) {
+        guard isDraggingSeek && width > 0 else { return }
+        let nextFrac = min(max(externalSeekStartFraction + Double(deltaX / width), 0), 1)
+        if abs(nextFrac - dragSeekFraction) >= 0.005 || seekThumbImage == nil {
+            requestSeekThumbnail(fraction: nextFrac)
+        }
+        dragSeekFraction = nextFrac
+    }
+
+    private func endExternalRelativeSeek(deltaX: CGFloat, width: CGFloat) {
+        guard isDraggingSeek else { return }
+        let finalFrac = width > 0
+            ? min(max(externalSeekStartFraction + Double(deltaX / width), 0), 1)
+            : dragSeekFraction
+        dragSeekFraction = finalFrac
+        player.seek(toFraction: finalFrac)
+        isDraggingSeek = false
+        seekThumbTask?.cancel()
+        seekThumbTask = nil
+        latestSeekSec = -1
+        lastDecodedSeekSec = -1
+        seekThumbImage = nil
     }
 
     private func cancelSeekDrag() {

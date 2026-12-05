@@ -16,6 +16,12 @@ final class AppState: ObservableObject {
     @Published var isFullscreen: Bool = false
     @Published var isPlayerGestureActive: Bool = false
 
+    // Home docked seek bar bridge (mirrors Android PlayerRootLayout: horizontal drag over bottom nav scrubs progress, only short tap switches tab)
+    var onHomeNavSeekBegin: (() -> Void)?
+    var onHomeNavSeekChange: ((CGFloat, CGFloat) -> Void)?
+    var onHomeNavSeekEnd: ((CGFloat, CGFloat) -> Void)?
+    var onHomeNavSeekCancel: (() -> Void)?
+
     private var toastTask: Task<Void, Never>?
     private var detailCache: [String: Detail] = [:]
     private var inFlightDetailTasks: [String: Task<Detail, Error>] = [:]

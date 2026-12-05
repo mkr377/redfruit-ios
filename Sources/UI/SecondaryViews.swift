@@ -12,7 +12,7 @@ private struct EdgeSwipeBackModifier: ViewModifier {
         content
             .offset(x: dragX)
             .simultaneousGesture(
-                DragGesture(minimumDistance: 12)
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
                     .onChanged { val in
                         if !trackingEdge {
                             if val.startLocation.x < 32
