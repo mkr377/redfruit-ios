@@ -205,8 +205,9 @@ struct PlayerScreenView: View {
                             .onChanged { val in
                                 guard !showEpisodeSheet && !showIntroSheet && !isDraggingSeek && !isSettlingSwipe else { return }
                                 // Exclude bottom progress bar touch zone
+                                let winSafeBottom = max(geo.safeAreaInsets.bottom, RFTheme.windowSafeAreaInsets.bottom)
                                 let seekExcludeH: CGFloat = isFullscreen
-                                    ? (max(geo.safeAreaInsets.bottom, 21) + 52)
+                                    ? (max(winSafeBottom, 21) + 52)
                                     : (isSeriesMode ? 44 : 26)
                                 if val.startLocation.y > geo.frame(in: .global).maxY - seekExcludeH { return }
                                 let dx = val.translation.width
@@ -410,7 +411,7 @@ struct PlayerScreenView: View {
                                     }
                                     .foregroundColor(RFTheme.text)
                                     .frame(minWidth: 64, minHeight: 44, alignment: .leading)
-                                    .padding(.leading, isFullscreen ? max(geo.safeAreaInsets.leading, 20) : 14)
+                                    .padding(.leading, isFullscreen ? max(max(geo.safeAreaInsets.leading, RFTheme.windowSafeAreaInsets.left), 20) : 14)
                                 }
                                 Spacer()
                             }
@@ -457,9 +458,10 @@ struct PlayerScreenView: View {
                     // Center pause arrow / loading spinner / status box
                     centerOverlays
 
-                    let fsBottom = max(geo.safeAreaInsets.bottom, 21)
-                    let fsLead = max(geo.safeAreaInsets.leading, 24)
-                    let fsTrail = max(geo.safeAreaInsets.trailing, 24)
+                    let winSafe = RFTheme.windowSafeAreaInsets
+                    let fsBottom = max(max(geo.safeAreaInsets.bottom, winSafe.bottom), 21)
+                    let fsLead = max(max(geo.safeAreaInsets.leading, winSafe.left), 20)
+                    let fsTrail = max(max(geo.safeAreaInsets.trailing, winSafe.right), 20)
                     let railBottom: CGFloat = isFullscreen ? (fsBottom + 58) : (isSeriesMode ? 110 : 100)
 
                     // Right action rail (Speed, Quality, Favorite)
@@ -468,7 +470,7 @@ struct PlayerScreenView: View {
                         HStack {
                             Spacer()
                             rightActionRail
-                                .padding(.trailing, isFullscreen ? max(geo.safeAreaInsets.trailing, 16) : 5)
+                                .padding(.trailing, isFullscreen ? fsTrail : 5)
                                 .padding(.bottom, railBottom)
                         }
                     }
@@ -504,7 +506,7 @@ struct PlayerScreenView: View {
                             HStack {
                                 Spacer()
                                 choicePopupBar
-                                    .padding(.trailing, isFullscreen ? max(geo.safeAreaInsets.trailing, 20) : 12)
+                                    .padding(.trailing, isFullscreen ? fsTrail : 12)
                                     .padding(.bottom, popupBottom)
                             }
                         }
