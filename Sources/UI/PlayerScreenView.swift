@@ -205,7 +205,10 @@ struct PlayerScreenView: View {
                             .onChanged { val in
                                 guard !showEpisodeSheet && !showIntroSheet && !isDraggingSeek && !isSettlingSwipe else { return }
                                 // Exclude bottom progress bar touch zone
-                                if val.startLocation.y > geo.frame(in: .global).maxY - (isSeriesMode ? 44 : 26) { return }
+                                let seekExcludeH: CGFloat = isFullscreen
+                                    ? (max(geo.safeAreaInsets.bottom, 21) + 52)
+                                    : (isSeriesMode ? 44 : 26)
+                                if val.startLocation.y > geo.frame(in: .global).maxY - seekExcludeH { return }
                                 let dx = val.translation.width
                                 let dy = val.translation.height
                                 if lockedSwipeAxis == 0 {
@@ -407,7 +410,7 @@ struct PlayerScreenView: View {
                                     }
                                     .foregroundColor(RFTheme.text)
                                     .frame(minWidth: 64, minHeight: 44, alignment: .leading)
-                                    .padding(.leading, 14)
+                                    .padding(.leading, isFullscreen ? max(geo.safeAreaInsets.leading, 20) : 14)
                                 }
                                 Spacer()
                             }
@@ -454,14 +457,19 @@ struct PlayerScreenView: View {
                     // Center pause arrow / loading spinner / status box
                     centerOverlays
 
+                    let fsBottom = max(geo.safeAreaInsets.bottom, 21)
+                    let fsLead = max(geo.safeAreaInsets.leading, 24)
+                    let fsTrail = max(geo.safeAreaInsets.trailing, 24)
+                    let railBottom: CGFloat = isFullscreen ? (fsBottom + 58) : (isSeriesMode ? 110 : 100)
+
                     // Right action rail (Speed, Quality, Favorite)
                     VStack {
                         Spacer()
                         HStack {
                             Spacer()
                             rightActionRail
-                                .padding(.trailing, 5)
-                                .padding(.bottom, isSeriesMode ? 110 : 100)
+                                .padding(.trailing, isFullscreen ? max(geo.safeAreaInsets.trailing, 16) : 5)
+                                .padding(.bottom, railBottom)
                         }
                     }
                     .offset(x: swipeOffsetX, y: swipeOffsetY)
@@ -471,33 +479,32 @@ struct PlayerScreenView: View {
                         Spacer()
                         HStack {
                             bottomInfoBlock
-                                .padding(.leading, 16)
-                                .padding(.trailing, isFullscreen ? 164 : 62)
-                                .padding(.bottom, isSeriesMode ? 48 : 30)
+                                .padding(.leading, isFullscreen ? fsLead : 16)
+                                .padding(.trailing, isFullscreen ? (fsTrail + 72) : 62)
+                                .padding(.bottom, isFullscreen ? (fsBottom + 54) : (isSeriesMode ? 48 : 30))
                             Spacer(minLength: 0)
                         }
                     }
                     .offset(x: swipeOffsetX, y: swipeOffsetY)
 
-                    // Bottom Progress Bar (Docked 1pt line on Home, expanded on Series/Fullscreen)
+                    // Bottom Progress Bar (Docked 1pt line on Home, raised in Fullscreen to match Coachpotato & clear Home Indicator)
                     VStack {
                         Spacer()
-                        progressBarView(width: geo.size.width)
-                            .padding(.bottom, isSeriesMode ? max(geo.safeAreaInsets.bottom, 8) : 0)
+                        progressBarView(width: geo.size.width, sideInset: isFullscreen ? max(fsLead, fsTrail) : 16)
+                            .padding(.bottom, isFullscreen ? (fsBottom + 10) : (isSeriesMode ? max(geo.safeAreaInsets.bottom, 8) : 0))
                     }
                     .offset(x: swipeOffsetX, y: swipeOffsetY)
                     .zIndex(10)
 
                     // Floating Speed / Quality Popup (positioned directly above each corresponding button)
                     if showSpeedPopup || showQualityPopup {
-                        let railBottom: CGFloat = isSeriesMode ? 110 : 100
                         let popupBottom: CGFloat = showSpeedPopup ? (railBottom + 166) : (railBottom + 112)
                         VStack {
                             Spacer()
                             HStack {
                                 Spacer()
                                 choicePopupBar
-                                    .padding(.trailing, 12)
+                                    .padding(.trailing, isFullscreen ? max(geo.safeAreaInsets.trailing, 20) : 12)
                                     .padding(.bottom, popupBottom)
                             }
                         }
@@ -740,16 +747,16 @@ struct PlayerScreenView: View {
         }
     }
 
-    private func progressBarView(width: CGFloat) -> some View {
+    private func progressBarView(width: CGFloat, sideInset: CGFloat = 16) -> some View {
         let frac: Double = {
             if isDraggingSeek { return dragSeekFraction }
             guard player.durationMs > 0 else { return 0 }
             return min(max(Double(player.currentMs) / Double(player.durationMs), 0), 1)
         }()
-        let barW = isSeriesMode ? max(1, width - 32) : max(1, width)
+        let barW = (isSeriesMode || isFullscreen) ? max(1, width - sideInset * 2) : max(1, width)
         let previewMs = Int64(Double(max(player.durationMs, 0)) * frac)
         let thumbCenterX = max(56, min(barW - 56, barW * frac))
-        let touchH: CGFloat = isSeriesMode ? 36 : 24
+        let touchH: CGFloat = (isSeriesMode || isFullscreen) ? 36 : 24
         return ZStack(alignment: .bottomLeading) {
             if isDraggingSeek && player.durationMs > 0 {
                 VStack(spacing: 6) {
@@ -789,7 +796,7 @@ struct PlayerScreenView: View {
                     .frame(width: isDraggingSeek ? 14 : 8, height: isDraggingSeek ? 14 : 8)
                     .offset(x: max(0, min(barW - (isDraggingSeek ? 14 : 8), barW * frac - (isDraggingSeek ? 7 : 4))))
             }
-            .padding(.bottom, isSeriesMode ? 8 : 2)
+            .padding(.bottom, isFullscreen ? 14 : (isSeriesMode ? 8 : 2))
         }
         .frame(width: barW, height: touchH, alignment: .bottomLeading)
         .contentShape(Rectangle())
@@ -1172,7 +1179,7 @@ struct PlayerScreenView: View {
                             .frame(width: 8, height: 8)
                             .offset(x: max(0, min(barW - 8, barW * progressFrac - 4)))
                     }
-                    .padding(.bottom, isSeriesMode ? 8 : 2)
+                    .padding(.bottom, isFullscreen ? 14 : (isSeriesMode ? 8 : 2))
                 }
                 .frame(width: barW, height: 56, alignment: .bottomLeading)
                 .padding(.bottom, isSeriesMode ? max(safeBottom, 8) : 0)
