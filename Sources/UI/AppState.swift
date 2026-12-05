@@ -14,6 +14,7 @@ final class AppState: ObservableObject {
     @Published var activeSeriesStartEpisode: Int?
     @Published var activeSeriesStartMs: Int64?
     @Published var isFullscreen: Bool = false
+    @Published var isPlayerGestureActive: Bool = false
 
     private var toastTask: Task<Void, Never>?
     private var detailCache: [String: Detail] = [:]

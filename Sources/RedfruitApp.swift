@@ -61,6 +61,7 @@ struct MainRootView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .zIndex(1)
 
                 // Bottom 52pt 3-Tab Navigation Bar (hidden during fullscreen)
                 if !app.isFullscreen {
@@ -76,6 +77,8 @@ struct MainRootView: View {
                         .frame(height: 52)
                         .background(RFTheme.bg)
                     }
+                    .allowsHitTesting(!app.isPlayerGestureActive)
+                    .zIndex(0)
                 }
             }
             .background(RFTheme.bg.ignoresSafeArea())
@@ -111,6 +114,7 @@ struct MainRootView: View {
     private func tabButton(index: Int, icon: String, label: String) -> some View {
         let active = app.selectedTab == index
         return Button {
+            guard !app.isPlayerGestureActive else { return }
             app.selectedTab = index
         } label: {
             VStack(spacing: 2) {
@@ -123,6 +127,9 @@ struct MainRootView: View {
                     .foregroundColor(active ? .white : RFTheme.textDim)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
         }
+        // Keep top 10pt of the nav bar as a non-clickable buffer on Home so dragging the seek bar never mis-taps tabs
+        .padding(.top, app.selectedTab == 0 ? 10 : 0)
     }
 }

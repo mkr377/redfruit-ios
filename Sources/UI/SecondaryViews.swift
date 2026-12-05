@@ -1,6 +1,54 @@
 import SwiftUI
 import WebKit
 
+// MARK: - Left-Edge Swipe Back Gesture
+
+private struct EdgeSwipeBackModifier: ViewModifier {
+    let action: () -> Void
+    @State private var dragX: CGFloat = 0
+    @State private var trackingEdge: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: dragX)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { val in
+                        if !trackingEdge {
+                            if val.startLocation.x < 32
+                                && val.translation.width > 0
+                                && abs(val.translation.width) > abs(val.translation.height) * 1.15 {
+                                trackingEdge = true
+                            } else {
+                                return
+                            }
+                        }
+                        dragX = max(0, val.translation.width)
+                    }
+                    .onEnded { val in
+                        guard trackingEdge else { return }
+                        trackingEdge = false
+                        let dx = val.translation.width
+                        let vx = val.predictedEndTranslation.width - dx
+                        if dx > 64 || (dx > 22 && vx > 180) {
+                            dragX = 0
+                            action()
+                        } else {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                dragX = 0
+                            }
+                        }
+                    }
+            )
+    }
+}
+
+extension View {
+    func edgeSwipeBack(action: @escaping () -> Void) -> some View {
+        modifier(EdgeSwipeBackModifier(action: action))
+    }
+}
+
 // MARK: - LoginView (QR Code + WebView Fallback)
 
 struct LoginView: View {
@@ -117,6 +165,7 @@ struct LoginView: View {
             .padding(12)
         }
         .background(RFTheme.bg.ignoresSafeArea())
+        .edgeSwipeBack { dismiss() }
         .onAppear { startQrFlow() }
         .onDisappear { pollTask?.cancel() }
     }
@@ -341,6 +390,7 @@ struct PublisherView: View {
             }
         }
         .background(RFTheme.bg.ignoresSafeArea())
+        .edgeSwipeBack { dismiss() }
         .task { await loadInitial() }
     }
 
@@ -451,6 +501,7 @@ struct RightsView: View {
             }
         }
         .background(RFTheme.bg.ignoresSafeArea())
+        .edgeSwipeBack { dismiss() }
         .task { await loadMore() }
     }
 

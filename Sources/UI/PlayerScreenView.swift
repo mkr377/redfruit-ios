@@ -46,6 +46,7 @@ struct PlayerScreenView: View {
     @State private var lastDecodedSeekSec: Double = -1
     @State private var swipeOffsetY: CGFloat = 0
     @State private var swipeOffsetX: CGFloat = 0
+    @State private var swipeBackOffsetX: CGFloat = 0
     @State private var lockedSwipeAxis: Int = 0
     @State private var dragTargetKey: String = ""
     @State private var dragCachedImage: UIImage? = nil
@@ -207,9 +208,22 @@ struct PlayerScreenView: View {
                                 let dx = val.translation.width
                                 let dy = val.translation.height
                                 if lockedSwipeAxis == 0 {
-                                    lockedSwipeAxis = (!isSeriesMode && !isFullscreen && abs(dx) > abs(dy)) ? 1 : 2
+                                    if (isSeriesMode || isFullscreen) && val.startLocation.x < 32 && dx > 0 && abs(dx) > abs(dy) {
+                                        lockedSwipeAxis = 3
+                                    } else {
+                                        lockedSwipeAxis = (!isSeriesMode && !isFullscreen && abs(dx) > abs(dy)) ? 1 : 2
+                                    }
                                 }
-                                if lockedSwipeAxis == 1 && !isSeriesMode && !isFullscreen {
+                                if !isSeriesMode && !app.isPlayerGestureActive {
+                                    app.isPlayerGestureActive = true
+                                }
+                                if lockedSwipeAxis == 3 {
+                                    swipeOffsetX = 0
+                                    swipeOffsetY = 0
+                                    if isSeriesMode && !isFullscreen {
+                                        swipeBackOffsetX = max(0, min(geo.size.width, dx))
+                                    }
+                                } else if lockedSwipeAxis == 1 && !isSeriesMode && !isFullscreen {
                                     let dir = dx < 0 ? 1 : -1
                                     let targetCh = channelIndex + dir
                                     let canMove = (0..<channels.count).contains(targetCh)
@@ -253,6 +267,37 @@ struct PlayerScreenView: View {
                                 let vx = val.predictedEndTranslation.width - dx
                                 let vy = val.predictedEndTranslation.height - dy
 
+                                if activeAxis == 3 {
+                                    if !isSeriesMode { app.isPlayerGestureActive = false }
+                                    let commitBack = dx > 64 || (dx > 22 && vx > 180)
+                                    if commitBack {
+                                        if isFullscreen {
+                                            swipeBackOffsetX = 0
+                                            toggleFullscreen(false)
+                                        } else if isSeriesMode {
+                                            isSettlingSwipe = true
+                                            player.pause()
+                                            withAnimation(.easeOut(duration: 0.16)) {
+                                                swipeBackOffsetX = geo.size.width
+                                            }
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                                isSettlingSwipe = false
+                                                swipeBackOffsetX = 0
+                                                warmStandbyTask?.cancel()
+                                                warmStandbyTask = nil
+                                                cancelSeekDrag()
+                                                deck.shutdownAll()
+                                                onClose?()
+                                            }
+                                        }
+                                    } else {
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            swipeBackOffsetX = 0
+                                        }
+                                    }
+                                    return
+                                }
+
                                 if (activeAxis == 1 || swipeOffsetX != 0) && !isSeriesMode && !isFullscreen {
                                     let dir = dx < 0 ? 1 : -1
                                     let targetCh = channelIndex + dir
@@ -277,12 +322,14 @@ struct PlayerScreenView: View {
                                                 dragTargetKey = ""
                                                 dragCachedImage = nil
                                                 isSettlingSwipe = false
+                                                if !isSeriesMode { app.isPlayerGestureActive = false }
                                             }
                                         }
                                     } else {
                                         withAnimation(.easeOut(duration: dur)) { swipeOffsetX = 0 }
                                         dragTargetKey = ""
                                         dragCachedImage = nil
+                                        if !isSeriesMode { app.isPlayerGestureActive = false }
                                     }
                                     return
                                 }
@@ -309,6 +356,7 @@ struct PlayerScreenView: View {
                                             dragTargetKey = ""
                                             dragCachedImage = nil
                                             isSettlingSwipe = false
+                                            if !isSeriesMode { app.isPlayerGestureActive = false }
                                         }
                                     }
                                 } else {
@@ -318,6 +366,7 @@ struct PlayerScreenView: View {
                                     }
                                     dragTargetKey = ""
                                     dragCachedImage = nil
+                                    if !isSeriesMode { app.isPlayerGestureActive = false }
                                     if commit && !canMove {
                                         if dir > 0 { stepForward() } else { stepBackward() }
                                     }
@@ -432,9 +481,10 @@ struct PlayerScreenView: View {
                     VStack {
                         Spacer()
                         progressBarView(width: geo.size.width)
-                            .padding(.bottom, isSeriesMode ? max(geo.safeAreaInsets.bottom, 8) : 0)
+                            .padding(.bottom, isSeriesMode ? max(geo.safeAreaInsets.bottom, 8) : -12)
                     }
                     .offset(x: swipeOffsetX, y: swipeOffsetY)
+                    .zIndex(10)
 
                     // Floating Speed / Quality Popup (positioned directly above each corresponding button)
                     if showSpeedPopup || showQualityPopup {
@@ -463,6 +513,7 @@ struct PlayerScreenView: View {
                     introSheetOverlay(drama: drama, height: geo.size.height * 0.65)
                 }
             }
+            .offset(x: swipeBackOffsetX)
         }
         .ignoresSafeArea(.container, edges: isSeriesMode ? .all : .top)
         .sheet(item: $navPublisher) { creator in
@@ -489,6 +540,7 @@ struct PlayerScreenView: View {
         }
         .onDisappear {
             cancelSeekDrag()
+            if !isSeriesMode { app.isPlayerGestureActive = false }
             warmStandbyTask?.cancel()
             warmStandbyTask = nil
             if isFullscreen { toggleFullscreen(false) }
@@ -497,6 +549,7 @@ struct PlayerScreenView: View {
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 cancelSeekDrag()
+                if !isSeriesMode { app.isPlayerGestureActive = false }
             }
         }
         .onChange(of: isTabActive) { active in
@@ -504,6 +557,7 @@ struct PlayerScreenView: View {
                 if active { player.resume() }
                 else {
                     cancelSeekDrag()
+                    app.isPlayerGestureActive = false
                     warmStandbyTask?.cancel()
                     warmStandbyTask = nil
                     showSpeedPopup = false; showQualityPopup = false
@@ -573,7 +627,7 @@ struct PlayerScreenView: View {
                     }
             }
             if !player.isPlaying && !player.isLoading && !player.isError && !showEpisodeSheet && !showIntroSheet
-                && swipeOffsetY == 0 && swipeOffsetX == 0 && !isSettlingSwipe && lockedSwipeAxis == 0 {
+                && swipeOffsetY == 0 && swipeOffsetX == 0 && swipeBackOffsetX == 0 && !isSettlingSwipe && lockedSwipeAxis == 0 {
                 Text("▶")
                     .font(.system(size: 54))
                     .foregroundColor(RFTheme.playArrow)
@@ -682,7 +736,7 @@ struct PlayerScreenView: View {
         let barW = isSeriesMode ? max(1, width - 32) : max(1, width)
         let previewMs = Int64(Double(max(player.durationMs, 0)) * frac)
         let thumbCenterX = max(56, min(barW - 56, barW * frac))
-        let touchH: CGFloat = isSeriesMode ? 36 : 24
+        let touchH: CGFloat = isSeriesMode ? 36 : 32
         return ZStack(alignment: .bottomLeading) {
             if isDraggingSeek && player.durationMs > 0 {
                 VStack(spacing: 6) {
@@ -708,7 +762,7 @@ struct PlayerScreenView: View {
                 .allowsHitTesting(false)
             }
 
-            // Compact touch target so it never overlaps the bottom "观看全集" button
+            // On Home mode, 32pt touch zone spans 20pt above + 12pt below the seam (centered on the bar without overlapping "观看全集" or triggering nav tabs)
             Color.clear.frame(width: barW, height: touchH)
             ZStack(alignment: .leading) {
                 Rectangle()
@@ -722,7 +776,7 @@ struct PlayerScreenView: View {
                     .frame(width: isDraggingSeek ? 14 : 8, height: isDraggingSeek ? 14 : 8)
                     .offset(x: max(0, min(barW - (isDraggingSeek ? 14 : 8), barW * frac - (isDraggingSeek ? 7 : 4))))
             }
-            .padding(.bottom, isSeriesMode ? 8 : 2)
+            .padding(.bottom, isSeriesMode ? 8 : 14)
         }
         .frame(width: barW, height: touchH, alignment: .bottomLeading)
         .contentShape(Rectangle())
@@ -735,6 +789,7 @@ struct PlayerScreenView: View {
                     }
                     if !isDraggingSeek {
                         isDraggingSeek = true
+                        if !isSeriesMode { app.isPlayerGestureActive = true }
                         player.beginSeek()
                     }
                     let nextFrac = min(max(val.location.x / barW, 0), 1)
@@ -749,6 +804,7 @@ struct PlayerScreenView: View {
                     dragSeekFraction = finalFrac
                     player.seek(toFraction: finalFrac)
                     isDraggingSeek = false
+                    if !isSeriesMode { app.isPlayerGestureActive = false }
                     seekThumbTask?.cancel()
                     seekThumbTask = nil
                     latestSeekSec = -1
@@ -763,6 +819,7 @@ struct PlayerScreenView: View {
             isDraggingSeek = false
             player.cancelSeek()
         }
+        if !isSeriesMode { app.isPlayerGestureActive = false }
         seekThumbTask?.cancel()
         seekThumbTask = nil
         latestSeekSec = -1
