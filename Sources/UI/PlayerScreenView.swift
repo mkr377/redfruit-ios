@@ -8,6 +8,7 @@ struct PlayerScreenView: View {
     let onClose: (() -> Void)?
 
     @EnvironmentObject private var app: AppState
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var deck = DualPlayerDeck()
     private var player: RedfruitPlayerController { deck.active }
 
@@ -198,8 +199,8 @@ struct PlayerScreenView: View {
                         DragGesture(minimumDistance: 12)
                             .onChanged { val in
                                 guard !showEpisodeSheet && !showIntroSheet && !isDraggingSeek && !isSettlingSwipe else { return }
-                                // Exclude bottom 56pt for progress bar
-                                if val.startLocation.y > geo.size.height - 56 { return }
+                                // Exclude bottom progress bar touch zone
+                                if val.startLocation.y > geo.size.height - (isSeriesMode ? 44 : 26) { return }
                                 let dx = val.translation.width
                                 let dy = val.translation.height
                                 if lockedSwipeAxis == 0 {
@@ -336,7 +337,13 @@ struct PlayerScreenView: View {
                             HStack {
                                 Button {
                                     if isFullscreen { toggleFullscreen(false) }
-                                    else { onClose?() }
+                                    else {
+                                        warmStandbyTask?.cancel()
+                                        warmStandbyTask = nil
+                                        cancelSeekDrag()
+                                        deck.shutdownAll()
+                                        onClose?()
+                                    }
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "chevron.left")
@@ -411,7 +418,7 @@ struct PlayerScreenView: View {
                             bottomInfoBlock
                                 .padding(.leading, 16)
                                 .padding(.trailing, isFullscreen ? 164 : 62)
-                                .padding(.bottom, isSeriesMode ? 48 : 22)
+                                .padding(.bottom, isSeriesMode ? 48 : 30)
                             Spacer(minLength: 0)
                         }
                     }
@@ -477,15 +484,27 @@ struct PlayerScreenView: View {
             }
         }
         .onDisappear {
+            cancelSeekDrag()
+            warmStandbyTask?.cancel()
+            warmStandbyTask = nil
             if isFullscreen { toggleFullscreen(false) }
             deck.shutdownAll()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                cancelSeekDrag()
+            }
         }
         .onChange(of: isTabActive) { active in
             if !isSeriesMode {
                 if active { player.resume() }
                 else {
+                    cancelSeekDrag()
+                    warmStandbyTask?.cancel()
+                    warmStandbyTask = nil
                     showSpeedPopup = false; showQualityPopup = false
-                    player.pause()
+                    deck.first.pause()
+                    deck.second.pause()
                 }
             }
         }
@@ -549,7 +568,8 @@ struct PlayerScreenView: View {
                         if player.isError { player.retryCurrent() }
                     }
             }
-            if !player.isPlaying && !player.isLoading && !player.isError && !showEpisodeSheet && !showIntroSheet {
+            if !player.isPlaying && !player.isLoading && !player.isError && !showEpisodeSheet && !showIntroSheet
+                && swipeOffsetY == 0 && swipeOffsetX == 0 && !isSettlingSwipe && lockedSwipeAxis == 0 {
                 Text("▶")
                     .font(.system(size: 54))
                     .foregroundColor(RFTheme.playArrow)
@@ -656,6 +676,7 @@ struct PlayerScreenView: View {
         let barW = isSeriesMode ? max(1, width - 32) : max(1, width)
         let previewMs = Int64(Double(max(player.durationMs, 0)) * frac)
         let thumbCenterX = max(56, min(barW - 56, barW * frac))
+        let touchH: CGFloat = isSeriesMode ? 36 : 24
         return ZStack(alignment: .bottomLeading) {
             if isDraggingSeek && player.durationMs > 0 {
                 VStack(spacing: 6) {
@@ -681,8 +702,8 @@ struct PlayerScreenView: View {
                 .allowsHitTesting(false)
             }
 
-            // Enlarged 56pt touch target matching Android ProgressTouchGeometry + SwipeLayout exclusion
-            Color.clear.frame(width: barW, height: 56)
+            // Compact touch target so it never overlaps the bottom "观看全集" button
+            Color.clear.frame(width: barW, height: touchH)
             ZStack(alignment: .leading) {
                 Rectangle()
                     .fill(Color.white.opacity(0.20))
@@ -697,11 +718,15 @@ struct PlayerScreenView: View {
             }
             .padding(.bottom, isSeriesMode ? 8 : 2)
         }
-        .frame(width: barW, height: 56, alignment: .bottomLeading)
+        .frame(width: barW, height: touchH, alignment: .bottomLeading)
         .contentShape(Rectangle())
         .highPriorityGesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 4)
                 .onChanged { val in
+                    // Ignore vertical system home-indicator swipe-up gestures to prevent stray seek preview on app switch
+                    if !isDraggingSeek && abs(val.translation.height) > abs(val.translation.width) && abs(val.translation.height) > 6 {
+                        return
+                    }
                     if !isDraggingSeek {
                         isDraggingSeek = true
                         player.beginSeek()
@@ -713,6 +738,7 @@ struct PlayerScreenView: View {
                     dragSeekFraction = nextFrac
                 }
                 .onEnded { val in
+                    guard isDraggingSeek else { return }
                     let finalFrac = min(max(val.location.x / barW, 0), 1)
                     dragSeekFraction = finalFrac
                     player.seek(toFraction: finalFrac)
@@ -724,6 +750,18 @@ struct PlayerScreenView: View {
                     seekThumbImage = nil
                 }
         )
+    }
+
+    private func cancelSeekDrag() {
+        if isDraggingSeek {
+            isDraggingSeek = false
+            player.cancelSeek()
+        }
+        seekThumbTask?.cancel()
+        seekThumbTask = nil
+        latestSeekSec = -1
+        lastDecodedSeekSec = -1
+        seekThumbImage = nil
     }
 
     private func requestSeekThumbnail(fraction: Double) {
@@ -1003,7 +1041,7 @@ struct PlayerScreenView: View {
                     }
                     .padding(.leading, 16)
                     .padding(.trailing, isFullscreen ? 164 : 62)
-                    .padding(.bottom, isSeriesMode ? 48 : 22)
+                    .padding(.bottom, isSeriesMode ? 48 : 30)
                     Spacer(minLength: 0)
                 }
             }
@@ -1239,17 +1277,21 @@ struct PlayerScreenView: View {
             let hist = RedfruitStore.shared.loadRecommendationHistory(uid: app.account.uid, channelIndex: chIdx)
             let ctx = FeedContext(
                 filterIds: hist.series, sessionUuid: UUID().uuidString,
-                firstScreenImpressions: [], latestImpressions: [],
-                refreshType: 0, coldStart: true, lastViewSeriesId: hist.last_series
+                firstScreenImpressions: Array(hist.exposed.suffix(20)), latestImpressions: Array(hist.series.suffix(10)),
+                refreshType: hist.series.isEmpty ? 0 : 1, coldStart: true, lastViewSeriesId: hist.last_series
             )
             let page = try await RedfruitApi.feed(state: app.account, channel: chId, offset: 0, context: ctx)
-            feedDramas[chIdx] = page.dramas
+            let seenBefore = Set(hist.series)
+            let unseen = page.dramas.filter { !seenBefore.contains($0.seriesId) }
+            let seen = page.dramas.filter { seenBefore.contains($0.seriesId) }
+            let orderedDramas = unseen.isEmpty ? page.dramas : (unseen + seen)
+            feedDramas[chIdx] = orderedDramas
             feedOffset[chIdx] = page.nextOffset
             feedSession[chIdx] = page.sessionId
             feedCellId[chIdx] = page.cellId
             feedPlanId[chIdx] = page.planId
             feedIndex[chIdx] = 0
-            if chIdx == channelIndex, let first = page.dramas.first {
+            if chIdx == channelIndex, let first = orderedDramas.first {
                 await openSeriesDrama(first, wantedEp: nil)
             }
         } catch {
@@ -1402,10 +1444,22 @@ struct PlayerScreenView: View {
         }
     }
 
+    private func recordRecommendationImpression(seriesId: String) {
+        guard !isSeriesMode, !seriesId.isEmpty else { return }
+        var hist = RedfruitStore.shared.loadRecommendationHistory(uid: app.account.uid, channelIndex: channelIndex)
+        hist.series.removeAll { $0 == seriesId }
+        hist.series.append(seriesId)
+        hist.exposed.removeAll { $0 == seriesId }
+        hist.exposed.append(seriesId)
+        hist.last_series = seriesId
+        RedfruitStore.shared.saveRecommendationHistory(hist, uid: app.account.uid, channelIndex: channelIndex)
+    }
+
     private func openSeriesDrama(_ drama: Drama, wantedEp: Int?) async {
         currentDrama = drama
         currentDetail = nil
         detailError = nil
+        recordRecommendationImpression(seriesId: drama.seriesId)
         let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
         let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
         let targetIndex = wantedEp ?? saved?.episodeIndex ?? 1
@@ -1420,7 +1474,7 @@ struct PlayerScreenView: View {
                 currentEpisodeIndex = targetIndex
                 Task { await ensureCurrentDetailLoaded(for: drama) }
             }
-            deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed)
+            deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed, autoPlay: isSeriesMode || isTabActive)
             warmNextPreload()
             return
         }
@@ -1528,6 +1582,7 @@ struct PlayerScreenView: View {
             let preferredQ = RedfruitStore.shared.preferredQuality
 
             if direction > 0 && deck.standbyMatches(seriesId: nextDrama.seriesId, vid: nextDrama.firstVid, checkVid: false) {
+                recordRecommendationImpression(seriesId: nextDrama.seriesId)
                 transitionCoverImage = nil
                 if let hit = PreloadManager.shared.peek(uid: uid, seriesId: nextDrama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
                     currentDetail = hit.detail
@@ -1536,7 +1591,7 @@ struct PlayerScreenView: View {
                     currentEpisodeIndex = targetIndex
                     Task { await ensureCurrentDetailLoaded(for: nextDrama) }
                 }
-                deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed)
+                deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed, autoPlay: isTabActive)
                 warmNextPreload()
             } else {
                 currentEpisodeIndex = targetIndex

@@ -19,10 +19,20 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     @Published var isReadyToPlay: Bool = false
     @Published var isLayerReadyForDisplay: Bool = false
 
+    private static weak var activeAudioOwner: RedfruitPlayerController?
+
     let player = AVPlayer()
     var onEpisodeFinished: (() -> Void)?
     var isStandby: Bool = false {
         didSet { player.isMuted = isStandby }
+    }
+
+    private func claimAudioFocus() {
+        guard !isStandby else { return }
+        if let prev = Self.activeAudioOwner, prev !== self {
+            prev.pause()
+        }
+        Self.activeAudioOwner = self
     }
 
     private var activeLoader: RedfruitResourceLoader?
@@ -241,17 +251,22 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         }
     }
 
-    func activateFromStandby(newSpeed: Float) {
+    func activateFromStandby(newSpeed: Float, autoPlay: Bool = true) {
         isStandby = false
         speed = newSpeed
-        wantedPlaying = true
+        wantedPlaying = autoPlay
         statusText = nil
         isError = false
         if isReadyToPlay {
             stopSpinner()
             isLoading = false
-            player.playImmediately(atRate: newSpeed)
-        } else {
+            if autoPlay {
+                claimAudioFocus()
+                player.playImmediately(atRate: newSpeed)
+            } else {
+                player.pause()
+            }
+        } else if autoPlay {
             scheduleSpinner()
         }
     }
@@ -288,7 +303,8 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
             self.pendingInitialSeekMs = seekMs > 300 ? seekMs : 0
             observeItem(item, seekMs: seekMs)
             player.replaceCurrentItem(with: item)
-            if wantedPlaying && seekMs <= 300 {
+            if wantedPlaying && !isStandby && seekMs <= 300 {
+                claimAudioFocus()
                 player.playImmediately(atRate: speed)
             }
 
@@ -327,6 +343,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
                     self.isReadyToPlay = true
                     FirstFrameCache.shared.capture(asset: it.asset, seriesId: self.currentSeriesId, vid: self.currentVid)
                     if self.wantedPlaying && !self.isStandby {
+                        self.claimAudioFocus()
                         self.player.playImmediately(atRate: self.speed)
                     }
                     self.stopSpinner()
@@ -399,6 +416,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
         if isError { retryCurrent(); return }
         wantedPlaying.toggle()
         if wantedPlaying {
+            claimAudioFocus()
             player.playImmediately(atRate: speed)
         } else {
             player.pause()
@@ -409,11 +427,13 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     func pause() {
         wantedPlaying = false
         player.pause()
+        if Self.activeAudioOwner === self { Self.activeAudioOwner = nil }
         saveProgress(syncCloud: true, captureFrame: true)
     }
 
     func resume() {
         wantedPlaying = true
+        claimAudioFocus()
         player.playImmediately(atRate: speed)
     }
 
@@ -426,6 +446,7 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     }
 
     func beginSeek() { isSeeking = true }
+    func cancelSeek() { isSeeking = false }
 
     func seek(toFraction frac: Double) {
         guard durationMs > 0 else { isSeeking = false; return }
@@ -601,14 +622,14 @@ final class DualPlayerDeck: ObservableObject {
         return !sb.currentVid.isEmpty
     }
 
-    func swapToStandby(speed: Float) {
+    func swapToStandby(speed: Float, autoPlay: Bool = true) {
         let oldActive = active
         oldActive.saveProgress(syncCloud: true, captureFrame: true)
         oldActive.loadTask?.cancel()
         oldActive.cleanupPlayback()
         oldActive.isStandby = true
         useSecondAsActive.toggle()
-        active.activateFromStandby(newSpeed: speed)
+        active.activateFromStandby(newSpeed: speed, autoPlay: autoPlay)
     }
 
     func shutdownAll() {
