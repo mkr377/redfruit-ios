@@ -4,6 +4,7 @@ struct PlayerScreenView: View {
     let isSeriesMode: Bool
     let initialDrama: Drama?
     let initialEpisodeIndex: Int?
+    let initialStartMs: Int64?
     let isTabActive: Bool
     let onClose: (() -> Void)?
 
@@ -22,6 +23,8 @@ struct PlayerScreenView: View {
     @State private var feedCellId: [Int: String] = [:]
     @State private var feedPlanId: [Int: String] = [:]
     @State private var loadingFeedChannels: Set<Int> = []
+    @State private var hasLoadedAnyFeedChannel: Bool = false
+    @State private var sessionHomeProgress: [String: LocalProgress] = [:]
 
     // Current series & episode
     @State private var currentDrama: Drama?
@@ -394,6 +397,7 @@ struct PlayerScreenView: View {
                             .padding(.top, max(0, min(geo.size.height - 140, btnTop)))
                             Spacer()
                         }
+                        .offset(x: swipeOffsetX, y: swipeOffsetY)
                     }
 
                     // Center pause arrow / loading spinner / status box
@@ -477,7 +481,7 @@ struct PlayerScreenView: View {
             if isSeriesMode {
                 if let d = initialDrama {
                     currentDrama = d
-                    Task { await openSeriesDrama(d, wantedEp: initialEpisodeIndex) }
+                    Task { await openSeriesDrama(d, wantedEp: initialEpisodeIndex, wantedStartMs: initialStartMs) }
                 }
             } else {
                 Task { await ensureFeedLoaded(for: channelIndex) }
@@ -646,8 +650,10 @@ struct PlayerScreenView: View {
                             Task { await ensureCurrentDetailLoaded(for: d) }
                         }
                     } else {
+                        let resumePos = player.currentMs
+                        saveSessionHomeProgress()
                         player.pause()
-                        app.openSeries(drama, startEpisode: currentEpisodeIndex)
+                        app.openSeries(drama, startEpisode: currentEpisodeIndex, startMs: resumePos > 300 ? resumePos : nil)
                     }
                 } label: {
                     let pillTitle = isSeriesMode
@@ -940,8 +946,7 @@ struct PlayerScreenView: View {
             let targetIdx = (feedIndex[channelIndex] ?? 0) + direction
             guard targetIdx >= 0, targetIdx < list.count else { return nil }
             let d = list[targetIdx]
-            let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
-            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: d.seriesId)
+            let saved = sessionHomeProgress[d.seriesId]
             let resolvedVid = (saved?.vid.isEmpty == false) ? saved!.vid : d.firstVid
             let hasResume = (saved?.positionMs ?? 0) > 1500
             let sub = d.episodeCount > 0 ? (d.heat.isEmpty ? "共 \(d.episodeCount) 集" : "共 \(d.episodeCount) 集 · 热度 \(d.heat)") : d.heat
@@ -971,8 +976,7 @@ struct PlayerScreenView: View {
     }
 
     private func swipeMetadataOverlay(seriesId: String, title: String, subtitle: String, size: CGSize, safeBottom: CGFloat) -> some View {
-        let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
-        let saved = !isSeriesMode ? RedfruitStore.shared.loadProgress(uid: uid, seriesId: seriesId) : nil
+        let saved = !isSeriesMode ? sessionHomeProgress[seriesId] : nil
         let progressFrac: CGFloat = {
             guard let s = saved, s.durationMs > 0, s.positionMs > 300 else { return 0 }
             return CGFloat(min(1.0, max(0.0, Double(s.positionMs) / Double(s.durationMs))))
@@ -1207,8 +1211,7 @@ struct PlayerScreenView: View {
     }
 
     private func cachedPreviewImage(for drama: Drama, memoryOnly: Bool = false) -> UIImage? {
-        let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
-        let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
+        let saved = sessionHomeProgress[drama.seriesId]
         let targetVid = (saved?.vid.isEmpty == false) ? saved!.vid : drama.firstVid
         let preferResume = (saved?.positionMs ?? 0) > 1500
         if let hit = cachedPreviewImage(seriesId: drama.seriesId, vid: targetVid, preferResume: preferResume, memoryOnly: memoryOnly) {
@@ -1229,8 +1232,21 @@ struct PlayerScreenView: View {
         }
     }
 
+    private func saveSessionHomeProgress() {
+        guard !isSeriesMode, let drama = currentDrama else { return }
+        guard player.durationMs > 0, player.currentMs > 300 else { return }
+        sessionHomeProgress[drama.seriesId] = LocalProgress(
+            episodeIndex: currentEpisodeIndex,
+            positionMs: player.currentMs,
+            durationMs: player.durationMs,
+            vid: player.currentVid.isEmpty ? drama.firstVid : player.currentVid,
+            timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+    }
+
     private func commitChannelSwipeSynchronously(_ idx: Int) {
         guard idx != channelIndex, (0...2).contains(idx) else { return }
+        saveSessionHomeProgress()
         warmStandbyTask?.cancel()
         warmStandbyTask = nil
         deck.standby.loadTask?.cancel()
@@ -1240,8 +1256,7 @@ struct PlayerScreenView: View {
         if let list = feedDramas[idx], !list.isEmpty {
             let pos = min(feedIndex[idx] ?? 0, list.count - 1)
             let d = list[pos]
-            let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
-            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: d.seriesId)
+            let saved = sessionHomeProgress[d.seriesId]
             player.prepareForTransition(
                 initialPositionMs: (saved?.positionMs ?? 0) > 300 ? (saved?.positionMs ?? 0) : 0,
                 initialDurationMs: saved?.durationMs ?? 0
@@ -1275,10 +1290,12 @@ struct PlayerScreenView: View {
             if reg != app.account { app.account = reg }
             let chId = channels[chIdx].id
             let hist = RedfruitStore.shared.loadRecommendationHistory(uid: app.account.uid, channelIndex: chIdx)
+            let isFirstColdStart = !hasLoadedAnyFeedChannel
+            hasLoadedAnyFeedChannel = true
             let ctx = FeedContext(
                 filterIds: hist.series, sessionUuid: UUID().uuidString,
                 firstScreenImpressions: Array(hist.exposed.suffix(20)), latestImpressions: Array(hist.series.suffix(10)),
-                refreshType: hist.series.isEmpty ? 0 : 1, coldStart: true, lastViewSeriesId: hist.last_series
+                refreshType: isFirstColdStart ? 3 : 8, coldStart: true, lastViewSeriesId: hist.last_series
             )
             let page = try await RedfruitApi.feed(state: app.account, channel: chId, offset: 0, context: ctx)
             let seenBefore = Set(hist.series)
@@ -1381,7 +1398,7 @@ struct PlayerScreenView: View {
             let nextIdx = (feedIndex[channelIndex] ?? 0) + 1
             guard nextIdx < list.count else { return }
             let nextDrama = list[nextIdx]
-            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: nextDrama.seriesId)
+            let saved = sessionHomeProgress[nextDrama.seriesId]
             targetSeriesId = nextDrama.seriesId
             knownDetail = nil
             epIdx = saved?.episodeIndex ?? 1
@@ -1390,7 +1407,7 @@ struct PlayerScreenView: View {
             startMs = saved?.positionMs ?? 0
             if nextIdx + 1 < list.count {
                 let d2 = list[nextIdx + 1]
-                let saved2 = RedfruitStore.shared.loadProgress(uid: uid, seriesId: d2.seriesId)
+                let saved2 = sessionHomeProgress[d2.seriesId]
                 PreloadManager.shared.warm(
                     state: state, seriesId: d2.seriesId, knownDetail: nil,
                     episodeIndex: saved2?.episodeIndex ?? 1, fallbackVid: d2.firstVid,
@@ -1455,18 +1472,26 @@ struct PlayerScreenView: View {
         RedfruitStore.shared.saveRecommendationHistory(hist, uid: app.account.uid, channelIndex: channelIndex)
     }
 
-    private func openSeriesDrama(_ drama: Drama, wantedEp: Int?) async {
+    private func openSeriesDrama(_ drama: Drama, wantedEp: Int?, wantedStartMs: Int64? = nil) async {
         currentDrama = drama
         currentDetail = nil
         detailError = nil
         recordRecommendationImpression(seriesId: drama.seriesId)
         let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
-        let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
+        // In Home feed mode, newly pushed dramas always start from 0s (ep 1); only in-session revisits resume from sessionHomeProgress.
+        let saved = isSeriesMode
+            ? RedfruitStore.shared.loadProgress(uid: uid, seriesId: drama.seriesId)
+            : sessionHomeProgress[drama.seriesId]
         let targetIndex = wantedEp ?? saved?.episodeIndex ?? 1
         let preferredQ = RedfruitStore.shared.preferredQuality
+        func resolvedStartMs(forEpisodeIdx epIdx: Int) -> Int64 {
+            if let explicit = wantedStartMs, explicit > 300 { return explicit }
+            if saved?.episodeIndex == epIdx && wantedEp == nil { return saved?.positionMs ?? 0 }
+            return 0
+        }
 
         // 0. Instant seamless swap if standby AVPlayer already pre-decoded this drama
-        if deck.standbyMatches(seriesId: drama.seriesId, vid: drama.firstVid, checkVid: false) {
+        if wantedStartMs == nil && deck.standbyMatches(seriesId: drama.seriesId, vid: drama.firstVid, checkVid: false) {
             if let hit = PreloadManager.shared.peek(uid: uid, seriesId: drama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
                 currentDetail = hit.detail
                 currentEpisodeIndex = hit.episode.index
@@ -1483,7 +1508,7 @@ struct PlayerScreenView: View {
         if let hit = PreloadManager.shared.peek(uid: uid, seriesId: drama.seriesId, episodeIndex: targetIndex, quality: preferredQ) {
             currentDetail = hit.detail
             currentEpisodeIndex = hit.episode.index
-            let startMs: Int64 = (saved?.episodeIndex == hit.episode.index && wantedEp == nil) ? (saved?.positionMs ?? 0) : 0
+            let startMs = resolvedStartMs(forEpisodeIdx: hit.episode.index)
             player.loadEpisode(
                 seriesId: hit.detail.seriesId,
                 episode: hit.episode,
@@ -1511,7 +1536,7 @@ struct PlayerScreenView: View {
                 return
             }
             currentEpisodeIndex = ep.index
-            let startMs: Int64 = (saved?.episodeIndex == ep.index && wantedEp == nil) ? (saved?.positionMs ?? 0) : 0
+            let startMs = resolvedStartMs(forEpisodeIdx: ep.index)
             player.loadEpisode(
                 seriesId: detail.seriesId,
                 episode: ep,
@@ -1527,7 +1552,7 @@ struct PlayerScreenView: View {
             if !drama.firstVid.isEmpty {
                 let ep = Episode(index: max(1, targetIndex), vid: drama.firstVid)
                 currentEpisodeIndex = ep.index
-                let startMs: Int64 = (saved?.episodeIndex == ep.index && wantedEp == nil) ? (saved?.positionMs ?? 0) : 0
+                let startMs = resolvedStartMs(forEpisodeIdx: ep.index)
                 player.loadEpisode(
                     seriesId: drama.seriesId,
                     episode: ep,
@@ -1563,6 +1588,7 @@ struct PlayerScreenView: View {
             }
             warmNextPreload()
         } else {
+            saveSessionHomeProgress()
             let list = feedDramas[channelIndex] ?? []
             let targetIdx = (feedIndex[channelIndex] ?? 0) + direction
             guard targetIdx >= 0, targetIdx < list.count else {
@@ -1577,7 +1603,7 @@ struct PlayerScreenView: View {
             detailError = nil
 
             let uid = app.account.uid.isEmpty ? "guest" : app.account.uid
-            let saved = RedfruitStore.shared.loadProgress(uid: uid, seriesId: nextDrama.seriesId)
+            let saved = sessionHomeProgress[nextDrama.seriesId]
             let targetIndex = saved?.episodeIndex ?? 1
             let preferredQ = RedfruitStore.shared.preferredQuality
 

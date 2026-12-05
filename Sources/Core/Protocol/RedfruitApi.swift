@@ -259,6 +259,72 @@ final class RedfruitApi {
         "39": "7650476176527343678"
     ]
 
+    private static func buildFeedQuery(
+        channel: String,
+        offset: Int,
+        sessionId: String,
+        cellId: String,
+        planId: String,
+        context: FeedContext?,
+        isNext: Bool
+    ) -> [String: String] {
+        var q: [String: String] = [
+            "bottom_tab_type": "7",
+            "need_personal_recommend": "1",
+            "video_type_preferences_str": "[]",
+            "tab_type": channel,
+            "offset": String(offset),
+            "session_id": sessionId
+        ]
+        if let ctx = context {
+            q["client_template"] = "7"
+            q["filter_ids"] = ctx.filterIds.prefix(80).joined(separator: ",")
+            if !ctx.sessionUuid.isEmpty { q["session_uuid"] = ctx.sessionUuid }
+            let firstScreenNums = ctx.firstScreenImpressions.compactMap { Int64($0) }
+            let latestStr = ctx.latestImpressions.prefix(30).joined(separator: ",")
+            var refreshObj: [String: Any] = [
+                "first_screen_impression_gids": firstScreenNums,
+                "latest_impression_gids": latestStr,
+                "has_active_refresh": false
+            ]
+            if ctx.refreshType > 0 { refreshObj["refresh_type"] = ctx.refreshType }
+            if let d = try? JSONSerialization.data(withJSONObject: refreshObj) {
+                q["refresh_action_info"] = String(decoding: d, as: UTF8.self)
+            }
+            if !isNext {
+                q["is_video_feed_tab_first_request_cold_start"] = (ctx.refreshType == 3) ? "true" : "false"
+                if !ctx.lastViewSeriesId.isEmpty { q["last_view_series_id"] = ctx.lastViewSeriesId }
+            } else if let d = try? JSONSerialization.data(withJSONObject: firstScreenNums) {
+                q["first_screen_impression_gids"] = String(decoding: d, as: UTF8.self)
+            }
+        }
+        if isNext {
+            q["client_req_type"] = (context?.coldStart == true) ? "1" : "2"
+            q["client_template"] = "7"
+            q["change_type"] = "0"
+            q["category_id"] = "0"
+            q["cell_sub_id"] = "0"
+            q["limit"] = "0"
+            q["cell_id"] = cellId.isEmpty ? (defaultCellIds[channel] ?? "7294257141911650341") : cellId
+            q["plan_id"] = planId.isEmpty ? (channel == "16" ? "7294257258253254693" : "0") : planId
+            return q
+        }
+        q["landing_bottom_tab_type"] = "7"
+        q["device_level"] = "1"
+        q["screen_width_px"] = "466"
+        q["is_horizontal_screen"] = "false"
+        q["disable_digg_stat"] = "false"
+        q["auth_aweme"] = "true"
+        q["auth_backward"] = "true"
+        q["has_video_cache"] = "false"
+        q["last_tab_type"] = "0"
+        q["last_tab_index"] = "0"
+        q["tab_index"] = "0"
+        q["req_rank_category_id"] = "0"
+        q["client_req_type"] = context == nil ? "1" : (context!.coldStart ? "3" : "2")
+        return q
+    }
+
     static func feed(
         state: AccountState,
         channel: String,
@@ -270,42 +336,28 @@ final class RedfruitApi {
     ) async throws -> FeedPage {
         let isNext = offset > 0 || !cellId.isEmpty
         let path = isNext ? "/reading/bookapi/bookmall/cell/change/v" : "/reading/bookapi/bookmall/tab/v"
-        var q: [String: String] = [
-            "bottom_tab_type": "7",
-            "need_personal_recommend": "1",
-            "video_type_preferences_str": "[]",
-            "tab_type": channel,
-            "offset": String(offset),
-            "session_id": sessionId
-        ]
-        if isNext {
-            q["cell_id"] = cellId.isEmpty ? (defaultCellIds[channel] ?? "7294257141911650341") : cellId
-            q["plan_id"] = planId.isEmpty ? (channel == "16" ? "7294257258253254693" : "0") : planId
-            q["change_type"] = "0"
-            q["category_id"] = "0"
-            q["cell_sub_id"] = "0"
-            q["limit"] = "0"
-        }
-        if let ctx = context {
-            q["client_template"] = "7"
-            if !ctx.filterIds.isEmpty { q["filter_ids"] = ctx.filterIds.prefix(80).joined(separator: ",") }
-            if !ctx.sessionUuid.isEmpty { q["session_uuid"] = ctx.sessionUuid }
-            let refreshObj: [String: Any] = [
-                "refresh_type": ctx.refreshType,
-                "first_screen_impression_gids": ctx.firstScreenImpressions,
-                "latest_impression_gids": ctx.latestImpressions,
-                "has_active_refresh": false
-            ]
-            if let d = try? JSONSerialization.data(withJSONObject: refreshObj) {
-                q["refresh_action_info"] = String(decoding: d, as: UTF8.self)
-            }
-            if !isNext {
-                q["is_video_feed_tab_first_request_cold_start"] = ctx.coldStart ? "true" : "false"
-                if !ctx.lastViewSeriesId.isEmpty { q["last_view_series_id"] = ctx.lastViewSeriesId }
-            }
-        }
+        let q = buildFeedQuery(channel: channel, offset: offset, sessionId: sessionId, cellId: cellId, planId: planId, context: context, isNext: isNext)
         let text = try await callText(state: state, path: path, query: q)
-        return parseFeedPage(text: text, channel: channel, offset: offset, fallbackCellId: cellId, fallbackPlanId: planId)
+        let page = parseFeedPage(text: text, channel: channel, offset: offset, fallbackCellId: cellId, fallbackPlanId: planId)
+        // Official 2-step opening flow: tab/v gives landing cell_id/plan_id, then cell/change/v fetches personalized feed.
+        if !isNext, let ctx = context, ctx.coldStart, !page.cellId.isEmpty {
+            let q2 = buildFeedQuery(channel: channel, offset: 0, sessionId: page.sessionId, cellId: page.cellId, planId: page.planId, context: ctx, isNext: true)
+            if let text2 = try? await callText(state: state, path: "/reading/bookapi/bookmall/cell/change/v", query: q2) {
+                let next = parseFeedPage(text: text2, channel: channel, offset: 0, fallbackCellId: page.cellId, fallbackPlanId: page.planId)
+                if !next.dramas.isEmpty {
+                    return FeedPage(
+                        dramas: next.dramas,
+                        nextOffset: next.nextOffset,
+                        hasMore: next.hasMore,
+                        sessionId: next.sessionId.isEmpty ? page.sessionId : next.sessionId,
+                        cellId: page.cellId,
+                        planId: page.planId.isEmpty ? next.planId : page.planId,
+                        creatorMatch: next.creatorMatch
+                    )
+                }
+            }
+        }
+        return page
     }
 
     private static func parseFeedPage(text: String, channel: String, offset: Int, fallbackCellId: String, fallbackPlanId: String) -> FeedPage {
@@ -315,12 +367,13 @@ final class RedfruitApi {
         }
         var cellId = fallbackCellId
         var planId = fallbackPlanId
-        let sessionId = strVal(data["session_id"])
+        var sessionId = strVal(data["session_id"])
+        var meta: [String: Any] = data
         var dramas = [Drama]()
         var seen = Set<String>()
 
         if let cellView = data["cell_view"] as? [String: Any] {
-            let cid = strVal(cellView["cell_id"])
+            let cid = strVal(cellView["cell_id_str"]).isEmpty ? strVal(cellView["cell_id"]) : strVal(cellView["cell_id_str"])
             if !cid.isEmpty { cellId = cid }
             let pid = strVal(cellView["plan_id"])
             if !pid.isEmpty { planId = pid }
@@ -329,24 +382,35 @@ final class RedfruitApi {
         if dramas.isEmpty, let tabs = data["tab_item"] as? [[String: Any]] {
             let chosen = tabs.first { strVal($0["tab_type"]) == channel } ?? tabs.first
             if let tab = chosen {
+                meta = tab
+                let tabSess = strVal(tab["session_id"])
+                if !tabSess.isEmpty { sessionId = tabSess }
+                let tabPlan = strVal(tab["feed_plan"])
+                if !tabPlan.isEmpty { planId = tabPlan }
                 if let cells = tab["cell_data"] as? [[String: Any]] {
                     for c in cells {
-                        let cid = strVal(c["cell_id"])
-                        if cellId.isEmpty && !cid.isEmpty { cellId = cid }
+                        let cid = strVal(c["cell_id_str"]).isEmpty ? strVal(c["cell_id"]) : strVal(c["cell_id_str"])
+                        let beforeCount = dramas.count
+                        collectDramas(from: c, into: &dramas, seen: &seen, depth: 0)
+                        if cellId.isEmpty && !cid.isEmpty && dramas.count > beforeCount { cellId = cid }
                         let pid = strVal(c["plan_id"])
                         if planId.isEmpty && !pid.isEmpty { planId = pid }
-                        collectDramas(from: c, into: &dramas, seen: &seen, depth: 0)
                     }
                 } else {
                     collectDramas(from: tab, into: &dramas, seen: &seen, depth: 0)
                 }
             }
         }
+        if planId.isEmpty {
+            let dp = strVal(data["feed_plan"])
+            if !dp.isEmpty { planId = dp }
+            else if !strVal(data["bookstore_id"]).isEmpty { planId = strVal(data["bookstore_id"]) }
+        }
         if dramas.isEmpty {
             collectDramas(from: data, into: &dramas, seen: &seen, depth: 0)
         }
-        let nextOffset = intVal(data["next_offset"]) ?? (offset + dramas.count)
-        let hasMore = boolVal(data["has_more"]) ?? !dramas.isEmpty
+        let nextOffset = intVal(meta["next_offset"]) ?? intVal(data["next_offset"]) ?? (offset + dramas.count)
+        let hasMore = (boolVal(meta["has_more"]) ?? boolVal(meta["bottom_unlimited"]) ?? boolVal(data["has_more"])) ?? !dramas.isEmpty
         return FeedPage(
             dramas: dramas,
             nextOffset: nextOffset,

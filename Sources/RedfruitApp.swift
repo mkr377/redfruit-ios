@@ -46,6 +46,7 @@ struct MainRootView: View {
                         isSeriesMode: false,
                         initialDrama: nil,
                         initialEpisodeIndex: nil,
+                        initialStartMs: nil,
                         isTabActive: app.selectedTab == 0 && app.activeSeriesDrama == nil,
                         onClose: nil
                     )
@@ -88,8 +89,12 @@ struct MainRootView: View {
                     isSeriesMode: true,
                     initialDrama: drama,
                     initialEpisodeIndex: app.activeSeriesStartEpisode,
+                    initialStartMs: app.activeSeriesStartMs,
                     isTabActive: true,
-                    onClose: { app.activeSeriesDrama = nil }
+                    onClose: {
+                        app.activeSeriesStartMs = nil
+                        app.activeSeriesDrama = nil
+                    }
                 )
                 .environmentObject(app)
                 ToastOverlay(message: app.toastMessage)

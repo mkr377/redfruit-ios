@@ -12,6 +12,7 @@ final class AppState: ObservableObject {
     @Published var showLoginSheet: Bool = false
     @Published var activeSeriesDrama: Drama?
     @Published var activeSeriesStartEpisode: Int?
+    @Published var activeSeriesStartMs: Int64?
     @Published var isFullscreen: Bool = false
 
     private var toastTask: Task<Void, Never>?
@@ -46,8 +47,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openSeries(_ drama: Drama, startEpisode: Int? = nil) {
+    func openSeries(_ drama: Drama, startEpisode: Int? = nil, startMs: Int64? = nil) {
         activeSeriesStartEpisode = startEpisode
+        activeSeriesStartMs = startMs
         activeSeriesDrama = drama
     }
 
