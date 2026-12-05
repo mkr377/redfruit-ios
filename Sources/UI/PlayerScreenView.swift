@@ -518,7 +518,7 @@ struct PlayerScreenView: View {
             .shadow(color: swipeBackOffsetX > 0 ? Color.black.opacity(0.45) : .clear, radius: 12, x: -4, y: 0)
             .offset(x: swipeBackOffsetX)
         }
-        .ignoresSafeArea(.container, edges: isSeriesMode ? .all : .top)
+        .ignoresSafeArea(.container, edges: (isSeriesMode || isFullscreen) ? .all : .top)
         .sheet(item: $navPublisher) { creator in
             PublisherView(creator: creator)
                 .environmentObject(app)

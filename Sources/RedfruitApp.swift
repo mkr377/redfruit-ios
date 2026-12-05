@@ -82,6 +82,7 @@ struct MainRootView: View {
                 }
             }
             .background(RFTheme.bg.ignoresSafeArea())
+            .ignoresSafeArea(edges: app.isFullscreen ? .all : [])
             .allowsHitTesting(app.activeSeriesDrama == nil)
 
             // Series player presented as a top-level overlay (eliminates fullScreenCover secondary vertical dismiss animation and reveals underlying page during edge swipe-back)
@@ -110,6 +111,7 @@ struct MainRootView: View {
                 .zIndex(100)
         }
         .statusBarHidden(app.isFullscreen)
+        .persistentSystemOverlays(app.isFullscreen ? .hidden : .automatic)
         .sheet(isPresented: $app.showLoginSheet) {
             LoginView()
                 .environmentObject(app)
