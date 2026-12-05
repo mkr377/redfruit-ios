@@ -77,7 +77,7 @@ struct MainRootView: View {
                             .frame(height: 52)
                             .background(RFTheme.bg)
                     }
-                    .allowsHitTesting(!app.isPlayerGestureActive)
+                    .allowsHitTesting(!app.isPlayerGestureActive && !app.isModalSheetOpen)
                     .zIndex(0)
                 }
             }

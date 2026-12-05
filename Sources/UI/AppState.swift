@@ -15,6 +15,7 @@ final class AppState: ObservableObject {
     @Published var activeSeriesStartMs: Int64?
     @Published var isFullscreen: Bool = false
     @Published var isPlayerGestureActive: Bool = false
+    @Published var isModalSheetOpen: Bool = false
 
     // Home docked seek bar bridge (mirrors Android PlayerRootLayout: horizontal drag over bottom nav scrubs progress, only short tap switches tab)
     var onHomeNavSeekBegin: (() -> Void)?

@@ -514,14 +514,20 @@ struct PlayerScreenView: View {
                     }
                 }
 
-                // Episode Bottom Sheet (5-column grid; always opens even while detail is loading)
+                // Episode & Intro Bottom Sheets (topmost zIndex above progress bar & extending over bottom nav on Home)
+                let sheetExtraBottom: CGFloat = (!isSeriesMode && !isFullscreen) ? (52 + RFTheme.windowSafeAreaInsets.bottom) : 0
+
                 if showEpisodeSheet {
-                    episodeSheetOverlay(height: geo.size.height * (isFullscreen ? 0.80 : 0.55))
+                    episodeSheetOverlay(height: geo.size.height * (isFullscreen ? 0.65 : 0.50) + sheetExtraBottom)
+                        .padding(.bottom, -sheetExtraBottom)
+                        .zIndex(40)
                 }
 
-                // Intro Bottom Sheet (65% height)
+                // Intro / Related Works Bottom Sheet (top edge sits at vertical center of landscape video)
                 if showIntroSheet, let drama = currentDrama {
-                    introSheetOverlay(drama: drama, height: geo.size.height * 0.65)
+                    introSheetOverlay(drama: drama, height: geo.size.height * 0.50 + sheetExtraBottom)
+                        .padding(.bottom, -sheetExtraBottom)
+                        .zIndex(40)
                 }
             }
             .shadow(color: swipeBackOffsetX > 0 ? Color.black.opacity(0.45) : .clear, radius: 12, x: -4, y: 0)
@@ -558,6 +564,7 @@ struct PlayerScreenView: View {
             cancelSeekDrag()
             if !isSeriesMode {
                 app.isPlayerGestureActive = false
+                app.isModalSheetOpen = false
                 app.onHomeNavSeekBegin = nil
                 app.onHomeNavSeekChange = nil
                 app.onHomeNavSeekEnd = nil
@@ -567,6 +574,12 @@ struct PlayerScreenView: View {
             warmStandbyTask = nil
             if isFullscreen { toggleFullscreen(false) }
             deck.shutdownAll()
+        }
+        .onChange(of: showIntroSheet) { _ in
+            if !isSeriesMode { app.isModalSheetOpen = showIntroSheet || showEpisodeSheet }
+        }
+        .onChange(of: showEpisodeSheet) { _ in
+            if !isSeriesMode { app.isModalSheetOpen = showIntroSheet || showEpisodeSheet }
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
@@ -1307,6 +1320,7 @@ struct PlayerScreenView: View {
                     }
                 }
                 .padding(18)
+                .padding(.bottom, max(RFTheme.windowSafeAreaInsets.bottom, 12))
             }
             .frame(maxWidth: .infinity)
             .frame(height: height)
