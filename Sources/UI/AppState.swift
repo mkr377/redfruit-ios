@@ -13,6 +13,7 @@ final class AppState: ObservableObject {
     @Published var activeSeriesDrama: Drama?
     @Published var activeSeriesStartEpisode: Int?
     @Published var activeSeriesStartMs: Int64?
+    @Published var activeSeriesVideoSize: CGSize?
     @Published var isFullscreen: Bool = false
     @Published var isPlayerGestureActive: Bool = false
     @Published var isModalSheetOpen: Bool = false
@@ -55,9 +56,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openSeries(_ drama: Drama, startEpisode: Int? = nil, startMs: Int64? = nil) {
+    func openSeries(_ drama: Drama, startEpisode: Int? = nil, startMs: Int64? = nil, videoSize: CGSize? = nil) {
         activeSeriesStartEpisode = startEpisode
         activeSeriesStartMs = startMs
+        activeSeriesVideoSize = videoSize
         withAnimation(.easeOut(duration: 0.24)) {
             activeSeriesDrama = drama
         }

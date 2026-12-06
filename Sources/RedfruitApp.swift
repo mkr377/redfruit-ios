@@ -92,12 +92,14 @@ struct MainRootView: View {
                     initialDrama: drama,
                     initialEpisodeIndex: app.activeSeriesStartEpisode,
                     initialStartMs: app.activeSeriesStartMs,
+                    initialVideoSize: app.activeSeriesVideoSize,
                     isTabActive: true,
                     onClose: {
                         var tx = Transaction()
                         tx.disablesAnimations = true
                         withTransaction(tx) {
                             app.activeSeriesStartMs = nil
+                            app.activeSeriesVideoSize = nil
                             app.activeSeriesDrama = nil
                         }
                     }

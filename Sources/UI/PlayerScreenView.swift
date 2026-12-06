@@ -5,6 +5,7 @@ struct PlayerScreenView: View {
     let initialDrama: Drama?
     let initialEpisodeIndex: Int?
     let initialStartMs: Int64?
+    let initialVideoSize: CGSize?
     let isTabActive: Bool
     let onClose: (() -> Void)?
 
@@ -71,6 +72,7 @@ struct PlayerScreenView: View {
         initialDrama: Drama?,
         initialEpisodeIndex: Int?,
         initialStartMs: Int64?,
+        initialVideoSize: CGSize? = nil,
         isTabActive: Bool,
         onClose: (() -> Void)?
     ) {
@@ -78,6 +80,7 @@ struct PlayerScreenView: View {
         self.initialDrama = initialDrama
         self.initialEpisodeIndex = initialEpisodeIndex
         self.initialStartMs = initialStartMs
+        self.initialVideoSize = initialVideoSize
         self.isTabActive = isTabActive
         self.onClose = onClose
         _currentDrama = State(initialValue: initialDrama)
@@ -459,9 +462,11 @@ struct PlayerScreenView: View {
                     }
 
                     // Landscape video fullscreen pill button (positioned right below the horizontal video frame, matching Android MainActivity.layoutFullScreenButton)
-                    if player.isLandscapeVideo && !isFullscreen {
-                        let vw = max(player.videoSize.width, 1)
-                        let vh = max(player.videoSize.height, 1)
+                    let effectiveVideoSize: CGSize = player.videoSize.width > 1 ? player.videoSize : (initialVideoSize ?? .zero)
+                    let showLandscapeBtn: Bool = !isFullscreen && (player.isLandscapeVideo || (effectiveVideoSize.width > effectiveVideoSize.height * 1.05 && effectiveVideoSize.width > 1))
+                    if showLandscapeBtn {
+                        let vw = max(effectiveVideoSize.width, 1)
+                        let vh = max(effectiveVideoSize.height, 1)
                         let renderedH = min(geo.size.height, geo.size.width * (vh / vw))
                         let btnTop = (geo.size.height + renderedH) / 2 + 4
                         VStack {
@@ -805,9 +810,10 @@ struct PlayerScreenView: View {
                         }
                     } else {
                         let resumePos = player.currentMs
+                        let vSize = player.videoSize.width > 1 ? player.videoSize : nil
                         saveSessionHomeProgress()
                         player.pause()
-                        app.openSeries(drama, startEpisode: currentEpisodeIndex, startMs: resumePos > 300 ? resumePos : nil)
+                        app.openSeries(drama, startEpisode: currentEpisodeIndex, startMs: resumePos > 300 ? resumePos : nil, videoSize: vSize)
                     }
                 } label: {
                     let pillTitle = isSeriesMode
