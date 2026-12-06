@@ -232,7 +232,7 @@ struct PlayerScreenView: View {
                                 let winSafeBottom = max(geo.safeAreaInsets.bottom, RFTheme.windowSafeAreaInsets.bottom)
                                 let seekExcludeH: CGFloat = isFullscreen
                                     ? (max(winSafeBottom, 21) + 52)
-                                    : (isSeriesMode ? 44 : 26)
+                                    : (isSeriesMode ? (max(winSafeBottom, 16) + 48) : 26)
                                 if val.startLocation.y > geo.frame(in: .global).maxY - seekExcludeH { return }
                                 let dx = val.translation.width
                                 let dy = val.translation.height
@@ -493,9 +493,10 @@ struct PlayerScreenView: View {
 
                     let winSafe = RFTheme.windowSafeAreaInsets
                     let fsBottom = max(max(geo.safeAreaInsets.bottom, winSafe.bottom), 21)
+                    let seriesBottom = max(max(geo.safeAreaInsets.bottom, winSafe.bottom), 16) + 8
                     let fsLead = max(max(geo.safeAreaInsets.leading, winSafe.left), 20)
                     let fsTrail = max(max(geo.safeAreaInsets.trailing, winSafe.right), 20)
-                    let railBottom: CGFloat = isFullscreen ? (fsBottom + 58) : (isSeriesMode ? 110 : 100)
+                    let railBottom: CGFloat = isFullscreen ? (fsBottom + 58) : (isSeriesMode ? (seriesBottom + 102) : 100)
 
                     // Right action rail (Speed, Quality, Favorite)
                     VStack {
@@ -516,17 +517,17 @@ struct PlayerScreenView: View {
                             bottomInfoBlock
                                 .padding(.leading, isFullscreen ? fsLead : 16)
                                 .padding(.trailing, isFullscreen ? (fsTrail + 72) : 62)
-                                .padding(.bottom, isFullscreen ? (fsBottom + 54) : (isSeriesMode ? 48 : 30))
+                                .padding(.bottom, isFullscreen ? (fsBottom + 54) : (isSeriesMode ? (seriesBottom + 44) : 30))
                             Spacer(minLength: 0)
                         }
                     }
                     .offset(x: swipeOffsetX, y: swipeOffsetY)
 
-                    // Bottom Progress Bar (Docked 1pt line on Home, raised in Fullscreen to match Coachpotato & clear Home Indicator)
+                    // Bottom Progress Bar (Docked 1pt line on Home, raised in Series & Fullscreen to clear Home Indicator)
                     VStack {
                         Spacer()
                         progressBarView(width: geo.size.width, sideInset: isFullscreen ? max(fsLead, fsTrail) : 16)
-                            .padding(.bottom, isFullscreen ? (fsBottom + 10) : (isSeriesMode ? max(geo.safeAreaInsets.bottom, 8) : 0))
+                            .padding(.bottom, isFullscreen ? (fsBottom + 10) : (isSeriesMode ? seriesBottom : 0))
                     }
                     .offset(x: swipeOffsetX, y: swipeOffsetY)
                     .zIndex(10)
