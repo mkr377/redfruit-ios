@@ -104,6 +104,7 @@ struct MainRootView: View {
                 )
                 .id(drama.id)
                 .environmentObject(app)
+                .transition(.move(edge: .trailing))
                 .zIndex(50)
             }
 

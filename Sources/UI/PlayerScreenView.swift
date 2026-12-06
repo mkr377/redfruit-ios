@@ -396,11 +396,20 @@ struct PlayerScreenView: View {
                                 Button {
                                     if isFullscreen { toggleFullscreen(false) }
                                     else {
-                                        warmStandbyTask?.cancel()
-                                        warmStandbyTask = nil
-                                        cancelSeekDrag()
-                                        deck.shutdownAll()
-                                        onClose?()
+                                        guard !isSettlingSwipe else { return }
+                                        isSettlingSwipe = true
+                                        player.pause()
+                                        withAnimation(.easeOut(duration: 0.20)) {
+                                            swipeBackOffsetX = geo.size.width
+                                        }
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                                            isSettlingSwipe = false
+                                            warmStandbyTask?.cancel()
+                                            warmStandbyTask = nil
+                                            cancelSeekDrag()
+                                            deck.shutdownAll()
+                                            onClose?()
+                                        }
                                     }
                                 } label: {
                                     HStack(spacing: 4) {
@@ -518,16 +527,44 @@ struct PlayerScreenView: View {
                 let sheetExtraBottom: CGFloat = (!isSeriesMode && !isFullscreen) ? (52 + RFTheme.windowSafeAreaInsets.bottom) : 0
 
                 if showEpisodeSheet {
-                    episodeSheetOverlay(height: geo.size.height * (isFullscreen ? 0.65 : 0.50) + sheetExtraBottom)
+                    Color.black.opacity(0.60)
+                        .ignoresSafeArea()
                         .padding(.bottom, -sheetExtraBottom)
-                        .zIndex(40)
+                        .onTapGesture {
+                            withAnimation(.easeIn(duration: 0.20)) { showEpisodeSheet = false }
+                            player.resume()
+                        }
+                        .transition(.opacity)
+                        .zIndex(39)
+
+                    VStack {
+                        Spacer()
+                        episodeSheetCard(height: geo.size.height * (isFullscreen ? 0.65 : 0.50) + sheetExtraBottom)
+                    }
+                    .padding(.bottom, -sheetExtraBottom)
+                    .transition(.move(edge: .bottom))
+                    .zIndex(40)
                 }
 
                 // Intro / Related Works Bottom Sheet (top edge sits at vertical center of landscape video)
                 if showIntroSheet, let drama = currentDrama {
-                    introSheetOverlay(drama: drama, height: geo.size.height * 0.50 + sheetExtraBottom)
+                    Color.black.opacity(0.55)
+                        .ignoresSafeArea()
                         .padding(.bottom, -sheetExtraBottom)
-                        .zIndex(40)
+                        .onTapGesture {
+                            withAnimation(.easeIn(duration: 0.20)) { showIntroSheet = false }
+                            player.resume()
+                        }
+                        .transition(.opacity)
+                        .zIndex(39)
+
+                    VStack {
+                        Spacer()
+                        introSheetCard(drama: drama, height: geo.size.height * 0.50 + sheetExtraBottom)
+                    }
+                    .padding(.bottom, -sheetExtraBottom)
+                    .transition(.move(edge: .bottom))
+                    .zIndex(40)
                 }
             }
             .shadow(color: swipeBackOffsetX > 0 ? Color.black.opacity(0.45) : .clear, radius: 12, x: -4, y: 0)
@@ -734,7 +771,9 @@ struct PlayerScreenView: View {
                 Button {
                     if isSeriesMode {
                         player.pause()
-                        showEpisodeSheet = true
+                        withAnimation(.easeOut(duration: 0.24)) {
+                            showEpisodeSheet = true
+                        }
                         if currentDetail == nil, let d = currentDrama {
                             Task { await ensureCurrentDetailLoaded(for: d) }
                         }
@@ -961,102 +1000,94 @@ struct PlayerScreenView: View {
         .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
     }
 
-    private func episodeSheetOverlay(height: CGFloat) -> some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(0.60)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    showEpisodeSheet = false
+    private func episodeSheetCard(height: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            let sheetTitle = currentDetail?.title.isEmpty == false ? currentDetail!.title : (currentDrama?.title ?? "选集")
+            let totalCnt = max(currentDetail?.episodeCount ?? 0, currentDrama?.episodeCount ?? 0)
+            HStack {
+                Text(totalCnt > 0 ? "\(sheetTitle) · 共 \(totalCnt) 集" : sheetTitle)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(RFTheme.text)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    withAnimation(.easeIn(duration: 0.20)) { showEpisodeSheet = false }
                     player.resume()
-                }
-            VStack(alignment: .leading, spacing: 10) {
-                let sheetTitle = currentDetail?.title.isEmpty == false ? currentDetail!.title : (currentDrama?.title ?? "选集")
-                let totalCnt = max(currentDetail?.episodeCount ?? 0, currentDrama?.episodeCount ?? 0)
-                HStack {
-                    Text(totalCnt > 0 ? "\(sheetTitle) · 共 \(totalCnt) 集" : sheetTitle)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(RFTheme.text)
-                        .lineLimit(1)
-                    Spacer()
-                    Button {
-                        showEpisodeSheet = false
-                        player.resume()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(RFTheme.textDim)
-                            .frame(width: 30, height: 30)
-                    }
-                }
-
-                if let detail = currentDetail, !detail.episodes.isEmpty {
-                    ScrollView {
-                        let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 5)
-                        LazyVGrid(columns: cols, spacing: 8) {
-                            ForEach(detail.episodes) { ep in
-                                let isCurrent = ep.index == currentEpisodeIndex
-                                Button {
-                                    guard ep.playable else { return }
-                                    showEpisodeSheet = false
-                                    currentEpisodeIndex = ep.index
-                                    player.loadEpisode(seriesId: detail.seriesId, episode: ep, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
-                                    warmNextPreload()
-                                } label: {
-                                    Text("\(ep.index)")
-                                        .font(.system(size: 14, weight: isCurrent ? .bold : .regular))
-                                        .foregroundColor(isCurrent ? RFTheme.epSelectedText : RFTheme.text)
-                                        .frame(maxWidth: .infinity, minHeight: 46)
-                                        .background(isCurrent ? RFTheme.epSelectedBg : RFTheme.panelUp)
-                                        .cornerRadius(8)
-                                        .opacity(ep.playable ? 1.0 : 0.35)
-                                }
-                                .disabled(!ep.playable)
-                            }
-                        }
-                        .padding(.bottom, 20)
-                    }
-                } else if detailLoading {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        VStack(spacing: 10) {
-                            ProgressView().tint(.white)
-                            Text("正在加载选集列表…")
-                                .font(.system(size: 13))
-                                .foregroundColor(RFTheme.textDim)
-                        }
-                        Spacer()
-                    }
-                    Spacer()
-                } else {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        Button {
-                            if let d = currentDrama {
-                                Task { await ensureCurrentDetailLoaded(for: d) }
-                            }
-                        } label: {
-                            Text("\(detailError ?? "选集列表暂不可用") · 点击重试")
-                                .font(.system(size: 13))
-                                .foregroundColor(RFTheme.textDim)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(RFTheme.panelUp)
-                                .cornerRadius(10)
-                        }
-                        Spacer()
-                    }
-                    Spacer()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(RFTheme.textDim)
+                        .frame(width: 30, height: 30)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .frame(maxWidth: .infinity)
-            .frame(height: height)
-            .background(RFTheme.sheetBg)
-            .clipShape(RoundedCornerShape(radius: 18, corners: [.topLeft, .topRight]))
+
+            if let detail = currentDetail, !detail.episodes.isEmpty {
+                ScrollView {
+                    let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 5)
+                    LazyVGrid(columns: cols, spacing: 8) {
+                        ForEach(detail.episodes) { ep in
+                            let isCurrent = ep.index == currentEpisodeIndex
+                            Button {
+                                guard ep.playable else { return }
+                                withAnimation(.easeIn(duration: 0.20)) { showEpisodeSheet = false }
+                                currentEpisodeIndex = ep.index
+                                player.loadEpisode(seriesId: detail.seriesId, episode: ep, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
+                                warmNextPreload()
+                            } label: {
+                                Text("\(ep.index)")
+                                    .font(.system(size: 14, weight: isCurrent ? .bold : .regular))
+                                    .foregroundColor(isCurrent ? RFTheme.epSelectedText : RFTheme.text)
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                    .background(isCurrent ? RFTheme.epSelectedBg : RFTheme.panelUp)
+                                    .cornerRadius(8)
+                                    .opacity(ep.playable ? 1.0 : 0.35)
+                            }
+                            .disabled(!ep.playable)
+                        }
+                    }
+                    .padding(.bottom, 20)
+                }
+            } else if detailLoading {
+                Spacer()
+                HStack {
+                    Spacer()
+                    VStack(spacing: 10) {
+                        ProgressView().tint(.white)
+                        Text("正在加载选集列表…")
+                            .font(.system(size: 13))
+                            .foregroundColor(RFTheme.textDim)
+                    }
+                    Spacer()
+                }
+                Spacer()
+            } else {
+                Spacer()
+                HStack {
+                    Spacer()
+                    Button {
+                        if let d = currentDrama {
+                            Task { await ensureCurrentDetailLoaded(for: d) }
+                        }
+                    } label: {
+                        Text("\(detailError ?? "选集列表暂不可用") · 点击重试")
+                            .font(.system(size: 13))
+                            .foregroundColor(RFTheme.textDim)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(RFTheme.panelUp)
+                            .cornerRadius(10)
+                    }
+                    Spacer()
+                }
+                Spacer()
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(RFTheme.sheetBg)
+        .clipShape(RoundedCornerShape(radius: 18, corners: [.topLeft, .topRight]))
     }
 
     private func adjacentPreviewInfo(direction: Int) -> (seriesId: String, vid: String, preferResume: Bool, cover: String, title: String, subtitle: String)? {
@@ -1204,129 +1235,121 @@ struct PlayerScreenView: View {
         .allowsHitTesting(false)
     }
 
-    private func introSheetOverlay(drama: Drama, height: CGFloat) -> some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(0.55)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    showIntroSheet = false
-                    player.resume()
-                }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .top, spacing: 14) {
-                        RemotePosterImage(url: currentDetail?.cover.isEmpty == false ? currentDetail!.cover : drama.cover)
-                            .frame(width: 100, height: 140)
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(drama.title)
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundColor(RFTheme.text)
-                            let cnt = max(currentDetail?.episodeCount ?? 0, drama.episodeCount)
-                            let heat = currentDetail?.heat.isEmpty == false ? currentDetail!.heat : drama.heat
-                            Text(heat.isEmpty ? "共 \(cnt) 集" : "共 \(cnt) 集 · 热度 \(heat)")
-                                .font(.system(size: 12))
-                                .foregroundColor(RFTheme.textDim)
-                        }
-                        Spacer()
+    private func introSheetCard(drama: Drama, height: CGFloat) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: 14) {
+                    RemotePosterImage(url: currentDetail?.cover.isEmpty == false ? currentDetail!.cover : drama.cover)
+                        .frame(width: 100, height: 140)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(drama.title)
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(RFTheme.text)
+                        let cnt = max(currentDetail?.episodeCount ?? 0, drama.episodeCount)
+                        let heat = currentDetail?.heat.isEmpty == false ? currentDetail!.heat : drama.heat
+                        Text(heat.isEmpty ? "共 \(cnt) 集" : "共 \(cnt) 集 · 热度 \(heat)")
+                            .font(.system(size: 12))
+                            .foregroundColor(RFTheme.textDim)
                     }
+                    Spacer()
+                }
 
-                    let introText = (currentDetail?.intro.isEmpty == false ? currentDetail!.intro : drama.intro)
-                    Text(introText.isEmpty ? "暂无简介" : introText)
-                        .font(.system(size: 15))
-                        .foregroundColor(RFTheme.text)
-                        .lineSpacing(4)
-                        .padding(.top, 18)
+                let introText = (currentDetail?.intro.isEmpty == false ? currentDetail!.intro : drama.intro)
+                Text(introText.isEmpty ? "暂无简介" : introText)
+                    .font(.system(size: 15))
+                    .foregroundColor(RFTheme.text)
+                    .lineSpacing(4)
+                    .padding(.top, 18)
 
-                    // Creator / Publisher section
-                    let cpName = currentDetail?.copyrightName ?? ""
-                    Text(introCreator != nil ? (introCreator!.isAuthor ? "作者" : "出品方") : (cpName.isEmpty ? "出品方" : "出品方 · 版权署名"))
+                // Creator / Publisher section
+                let cpName = currentDetail?.copyrightName ?? ""
+                Text(introCreator != nil ? (introCreator!.isAuthor ? "作者" : "出品方") : (cpName.isEmpty ? "出品方" : "出品方 · 版权署名"))
+                    .font(.system(size: 12))
+                    .foregroundColor(RFTheme.textDim)
+                    .padding(.top, 22)
+
+                Button {
+                    if let c = introCreator {
+                        withAnimation(.easeIn(duration: 0.20)) { showIntroSheet = false }
+                        navPublisher = c
+                    } else if !cpName.isEmpty {
+                        withAnimation(.easeIn(duration: 0.20)) { showIntroSheet = false }
+                        navRightsKeyword = cpName
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        if let av = introCreator?.avatar, !av.isEmpty {
+                            RemotePosterImage(url: av)
+                                .frame(width: 38, height: 38)
+                                .clipShape(Circle())
+                        }
+                        Text(introCreator?.name ?? (cpName.isEmpty ? "暂无出品方信息" : cpName))
+                            .font(.system(size: 15))
+                            .foregroundColor((introCreator != nil || !cpName.isEmpty) ? RFTheme.text : RFTheme.textDim)
+                            .lineLimit(1)
+                        Spacer()
+                        if introCreator != nil || !cpName.isEmpty {
+                            Text("›").font(.system(size: 18)).foregroundColor(RFTheme.textFaint)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+                .padding(.top, 6)
+
+                // Related Series
+                if !introRelated.isEmpty {
+                    Text("相关作品")
                         .font(.system(size: 12))
                         .foregroundColor(RFTheme.textDim)
                         .padding(.top, 22)
-
-                    Button {
-                        if let c = introCreator {
-                            showIntroSheet = false
-                            navPublisher = c
-                        } else if !cpName.isEmpty {
-                            showIntroSheet = false
-                            navRightsKeyword = cpName
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            if let av = introCreator?.avatar, !av.isEmpty {
-                                RemotePosterImage(url: av)
-                                    .frame(width: 38, height: 38)
-                                    .clipShape(Circle())
-                            }
-                            Text(introCreator?.name ?? (cpName.isEmpty ? "暂无出品方信息" : cpName))
-                                .font(.system(size: 15))
-                                .foregroundColor((introCreator != nil || !cpName.isEmpty) ? RFTheme.text : RFTheme.textDim)
-                                .lineLimit(1)
-                            Spacer()
-                            if introCreator != nil || !cpName.isEmpty {
-                                Text("›").font(.system(size: 18)).foregroundColor(RFTheme.textFaint)
-                            }
-                        }
-                        .padding(.vertical, 8)
-                    }
-                    .padding(.top, 6)
-
-                    // Related Series
-                    if !introRelated.isEmpty {
-                        Text("相关作品")
-                            .font(.system(size: 12))
-                            .foregroundColor(RFTheme.textDim)
-                            .padding(.top, 22)
-                            .padding(.bottom, 6)
-                        ForEach(introRelated) { rel in
-                            Button {
-                                if rel.comingSoon {
-                                    app.showToast("\(rel.title) 还未上架")
+                        .padding(.bottom, 6)
+                    ForEach(introRelated) { rel in
+                        Button {
+                            if rel.comingSoon {
+                                app.showToast("\(rel.title) 还未上架")
+                            } else {
+                                withAnimation(.easeIn(duration: 0.20)) { showIntroSheet = false }
+                                let d = Drama(seriesId: rel.seriesId, title: rel.title, cover: rel.cover, episodeCount: rel.episodeCount)
+                                if isSeriesMode {
+                                    currentDrama = d
+                                    Task { await openSeriesDrama(d, wantedEp: 1) }
                                 } else {
-                                    showIntroSheet = false
-                                    let d = Drama(seriesId: rel.seriesId, title: rel.title, cover: rel.cover, episodeCount: rel.episodeCount)
-                                    if isSeriesMode {
-                                        currentDrama = d
-                                        Task { await openSeriesDrama(d, wantedEp: 1) }
-                                    } else {
-                                        app.openSeries(d, startEpisode: 1)
-                                    }
+                                    app.openSeries(d, startEpisode: 1)
                                 }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    RemotePosterImage(url: rel.cover)
-                                        .frame(width: 46, height: 62)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(rel.title)
-                                            .font(.system(size: 14))
-                                            .foregroundColor(RFTheme.text)
-                                            .lineLimit(1)
-                                        Text(rel.comingSoon ? "即将上架" : (rel.label.isEmpty ? "共 \(rel.episodeCount) 集" : "\(rel.label) · 共 \(rel.episodeCount) 集"))
-                                            .font(.system(size: 12))
-                                            .foregroundColor(RFTheme.textDim)
-                                    }
-                                    Spacer()
-                                    if rel.comingSoon {
-                                        Text("预约").font(.system(size: 12)).foregroundColor(RFTheme.gold)
-                                    } else {
-                                        Text("›").font(.system(size: 16)).foregroundColor(RFTheme.textFaint)
-                                    }
-                                }
-                                .padding(.vertical, 8)
-                                .opacity(rel.comingSoon ? 0.75 : 1.0)
                             }
+                        } label: {
+                            HStack(spacing: 10) {
+                                RemotePosterImage(url: rel.cover)
+                                    .frame(width: 46, height: 62)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(rel.title)
+                                        .font(.system(size: 14))
+                                        .foregroundColor(RFTheme.text)
+                                        .lineLimit(1)
+                                    Text(rel.comingSoon ? "即将上架" : (rel.label.isEmpty ? "共 \(rel.episodeCount) 集" : "\(rel.label) · 共 \(rel.episodeCount) 集"))
+                                        .font(.system(size: 12))
+                                        .foregroundColor(RFTheme.textDim)
+                                }
+                                Spacer()
+                                if rel.comingSoon {
+                                    Text("预约").font(.system(size: 12)).foregroundColor(RFTheme.gold)
+                                } else {
+                                    Text("›").font(.system(size: 16)).foregroundColor(RFTheme.textFaint)
+                                }
+                            }
+                            .padding(.vertical, 8)
+                            .opacity(rel.comingSoon ? 0.75 : 1.0)
                         }
                     }
                 }
-                .padding(18)
-                .padding(.bottom, max(RFTheme.windowSafeAreaInsets.bottom, 12))
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: height)
-            .background(RFTheme.sheetBg)
-            .clipShape(RoundedCornerShape(radius: 18, corners: [.topLeft, .topRight]))
+            .padding(18)
+            .padding(.bottom, max(RFTheme.windowSafeAreaInsets.bottom, 12))
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(RFTheme.sheetBg)
+        .clipShape(RoundedCornerShape(radius: 18, corners: [.topLeft, .topRight]))
     }
 
     // MARK: - Actions & Feed Logic
@@ -1820,7 +1843,9 @@ struct PlayerScreenView: View {
         player.pause()
         introCreator = nil
         introRelated = []
-        showIntroSheet = true
+        withAnimation(.easeOut(duration: 0.24)) {
+            showIntroSheet = true
+        }
         Task {
             async let c = RedfruitApi.creatorForSeries(state: app.account, seriesId: drama.seriesId)
             async let r = RedfruitApi.relatedSeries(state: app.account, seriesId: drama.seriesId)

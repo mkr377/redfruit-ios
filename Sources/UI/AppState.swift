@@ -58,7 +58,9 @@ final class AppState: ObservableObject {
     func openSeries(_ drama: Drama, startEpisode: Int? = nil, startMs: Int64? = nil) {
         activeSeriesStartEpisode = startEpisode
         activeSeriesStartMs = startMs
-        activeSeriesDrama = drama
+        withAnimation(.easeOut(duration: 0.24)) {
+            activeSeriesDrama = drama
+        }
     }
 
     func refreshProfile() async {
