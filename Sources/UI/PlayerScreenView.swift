@@ -66,6 +66,30 @@ struct PlayerScreenView: View {
 
     private let speedChoices: [Float] = [1.0, 1.25, 1.5, 2.0, 3.0]
 
+    init(
+        isSeriesMode: Bool,
+        initialDrama: Drama?,
+        initialEpisodeIndex: Int?,
+        initialStartMs: Int64?,
+        isTabActive: Bool,
+        onClose: (() -> Void)?
+    ) {
+        self.isSeriesMode = isSeriesMode
+        self.initialDrama = initialDrama
+        self.initialEpisodeIndex = initialEpisodeIndex
+        self.initialStartMs = initialStartMs
+        self.isTabActive = isTabActive
+        self.onClose = onClose
+        _currentDrama = State(initialValue: initialDrama)
+        _currentEpisodeIndex = State(initialValue: max(1, initialEpisodeIndex ?? 1))
+        if isSeriesMode, let d = initialDrama {
+            let preferResume = (initialStartMs ?? 0) > 1500
+            let cached: UIImage? = (preferResume ? FirstFrameCache.shared.cachedResumeImage(seriesId: d.seriesId, vid: d.firstVid, memoryOnly: true) : nil)
+                ?? FirstFrameCache.shared.cachedImage(seriesId: d.seriesId, vid: d.firstVid, memoryOnly: true)
+            _transitionCoverImage = State(initialValue: cached)
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
@@ -699,6 +723,7 @@ struct PlayerScreenView: View {
                     }
             }
             if !player.isPlaying && !player.isLoading && !player.isError && !showEpisodeSheet && !showIntroSheet
+                && (!isSeriesMode || player.currentSource != nil)
                 && swipeOffsetY == 0 && swipeOffsetX == 0 && swipeBackOffsetX == 0 && !isSettlingSwipe && lockedSwipeAxis == 0 {
                 Text("▶")
                     .font(.system(size: 54))
