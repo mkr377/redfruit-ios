@@ -1863,9 +1863,16 @@ struct PlayerScreenView: View {
     private func handleEpisodeFinished() {
         if let detail = currentDetail,
            let next = detail.episodes.first(where: { $0.index > currentEpisodeIndex && $0.playable }) {
-            currentEpisodeIndex = next.index
-            player.loadEpisode(seriesId: detail.seriesId, episode: next, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
-            warmNextPreload()
+            if !isSeriesMode, let drama = currentDrama {
+                saveSessionHomeProgress()
+                player.pause()
+                let vSize = player.videoSize.width > 0 && player.videoSize.height > 0 ? player.videoSize : nil
+                app.openSeries(drama, startEpisode: next.index, startMs: 0, videoSize: vSize)
+            } else {
+                currentEpisodeIndex = next.index
+                player.loadEpisode(seriesId: detail.seriesId, episode: next, episodeCount: detail.episodeCount, startMs: 0, autoPlay: true)
+                warmNextPreload()
+            }
         } else if !isSeriesMode {
             stepForward()
         }
