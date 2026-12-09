@@ -434,6 +434,10 @@ final class RedfruitPlayerController: NSObject, ObservableObject, AVPictureInPic
     func resume() {
         wantedPlaying = true
         claimAudioFocus()
+        if durationMs > 0 && currentMs >= durationMs - 300 {
+            currentMs = 0
+            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
         player.playImmediately(atRate: speed)
     }
 

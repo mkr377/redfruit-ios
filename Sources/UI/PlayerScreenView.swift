@@ -1864,9 +1864,11 @@ struct PlayerScreenView: View {
         if let detail = currentDetail,
            let next = detail.episodes.first(where: { $0.index > currentEpisodeIndex && $0.playable }) {
             if !isSeriesMode, let drama = currentDrama {
-                saveSessionHomeProgress()
-                player.pause()
+                guard isTabActive else { return }
                 let vSize = player.videoSize.width > 0 && player.videoSize.height > 0 ? player.videoSize : nil
+                player.pause()
+                player.seek(toFraction: 0)
+                saveSessionHomeProgress()
                 app.openSeries(drama, startEpisode: next.index, startMs: 0, videoSize: vSize)
             } else {
                 currentEpisodeIndex = next.index
@@ -1874,6 +1876,7 @@ struct PlayerScreenView: View {
                 warmNextPreload()
             }
         } else if !isSeriesMode {
+            guard isTabActive else { return }
             stepForward()
         }
     }
