@@ -1655,6 +1655,10 @@ struct PlayerScreenView: View {
         RedfruitStore.shared.saveRecommendationHistory(hist, uid: app.account.uid, channelIndex: channelIndex)
     }
 
+    private var isPlaybackActiveNow: Bool {
+        isSeriesMode || (app.selectedTab == 0 && app.activeSeriesDrama == nil)
+    }
+
     private func openSeriesDrama(_ drama: Drama, wantedEp: Int?, wantedStartMs: Int64? = nil) async {
         currentDrama = drama
         currentDetail = nil
@@ -1682,7 +1686,7 @@ struct PlayerScreenView: View {
                 currentEpisodeIndex = targetIndex
                 Task { await ensureCurrentDetailLoaded(for: drama) }
             }
-            deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed, autoPlay: isSeriesMode || isTabActive)
+            deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed, autoPlay: isPlaybackActiveNow)
             warmNextPreload()
             return
         }
@@ -1697,7 +1701,7 @@ struct PlayerScreenView: View {
                 episode: hit.episode,
                 episodeCount: hit.detail.episodeCount,
                 startMs: startMs,
-                autoPlay: isSeriesMode || isTabActive,
+                autoPlay: isPlaybackActiveNow,
                 preloaded: hit
             )
             warmNextPreload()
@@ -1725,7 +1729,7 @@ struct PlayerScreenView: View {
                 episode: ep,
                 episodeCount: detail.episodeCount,
                 startMs: startMs,
-                autoPlay: isSeriesMode || isTabActive
+                autoPlay: isPlaybackActiveNow
             )
             warmNextPreload()
         } catch {
@@ -1741,7 +1745,7 @@ struct PlayerScreenView: View {
                     episode: ep,
                     episodeCount: max(drama.episodeCount, 1),
                     startMs: startMs,
-                    autoPlay: isSeriesMode || isTabActive
+                    autoPlay: isPlaybackActiveNow
                 )
                 warmNextPreload()
             } else {
@@ -1800,7 +1804,7 @@ struct PlayerScreenView: View {
                     currentEpisodeIndex = targetIndex
                     Task { await ensureCurrentDetailLoaded(for: nextDrama) }
                 }
-                deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed, autoPlay: isTabActive)
+                deck.swapToStandby(speed: RedfruitStore.shared.playbackSpeed, autoPlay: isPlaybackActiveNow)
                 warmNextPreload()
             } else {
                 currentEpisodeIndex = targetIndex
@@ -1864,7 +1868,7 @@ struct PlayerScreenView: View {
         if let detail = currentDetail,
            let next = detail.episodes.first(where: { $0.index > currentEpisodeIndex && $0.playable }) {
             if !isSeriesMode, let drama = currentDrama {
-                guard isTabActive else { return }
+                guard isPlaybackActiveNow else { return }
                 let vSize = player.videoSize.width > 0 && player.videoSize.height > 0 ? player.videoSize : nil
                 player.pause()
                 player.seek(toFraction: 0)
@@ -1876,7 +1880,7 @@ struct PlayerScreenView: View {
                 warmNextPreload()
             }
         } else if !isSeriesMode {
-            guard isTabActive else { return }
+            guard isPlaybackActiveNow else { return }
             stepForward()
         }
     }
