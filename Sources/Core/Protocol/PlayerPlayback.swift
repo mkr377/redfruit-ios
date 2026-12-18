@@ -222,21 +222,14 @@ final class PlayerPlayback {
             return (resp, DeviceProfile.ua)
 
         case 6:
-            // Normal batch model route (/novel/player/multi_video_model/v1/)
-            var bizParam = Self.biz(1024)
-            bizParam["device_level"] = 4
-            let payload: [String: Any] = [
-                "mixed_video_id_map": ["1004": [vid]],
-                "biz_param": bizParam
-            ]
-            let body = Array(try JSONSerialization.data(withJSONObject: payload))
-            let params = Dictionary(uniqueKeysWithValues: DeviceProfile.commonQuery(did: did, iid: iid, cdid: cdid, openudid: openudid))
-            let sig = Sign.sign(values: params, body: body, stamp: nowMs, deviceID: did)
-            var headers = RedfruitApi.commonSignedHeaders(state: state, signed: sig, isPost: true)
-            headers.removeValue(forKey: "X-Tt-Token")
-            let url = "https://api5-normal-lq.fqnovel.com/novel/player/multi_video_model/v1/?\(sig.query)"
-            let resp = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 4)
-            return (resp, DeviceProfile.ua)
+            // Normal batch model route (/novel/player/multi_video_model/v1/) via PortableV5
+            _ = await MedusaV5.ensureSdiToken(did: did, iid: iid, cdid: cdid) { url, headers, body in
+                let r = try await RedfruitHttp.request(url: url, headers: headers, body: body, timeoutSeconds: 5)
+                return (r.status, r.body)
+            }
+            let prepared = try PortableV5.prepare(did: did, iid: iid, cdid: cdid, vid: vid, nowMs: nowMs)
+            let resp = try await RedfruitHttp.request(url: prepared.url, headers: prepared.headers, body: prepared.body, timeoutSeconds: 4)
+            return (resp, PortableV5.ua)
 
         case 2:
             // Single-video route

@@ -26,6 +26,7 @@ jobs:
             Sources/Core/Crypto/Sign.swift \
             Sources/Core/Crypto/MetasecVm.swift \
             Sources/Core/Crypto/MedusaV5.swift \
+            Sources/Core/Crypto/PortableV5.swift \
             Sources/Core/Crypto/PlayerSign.swift \
             Sources/Core/Crypto/FallbackUrl.swift \
             Tests/CryptoParityTest.swift \

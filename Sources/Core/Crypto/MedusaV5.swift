@@ -62,7 +62,7 @@ final class MedusaV5 {
         let compressed = try Data(contentsOf: url)
         let bytes = try ByteUtils.gunzip(Array(compressed), maxOutput: 0x44ae90 + 16)
         guard bytes.count == 0x44ae90,
-              ByteUtils.hex(ByteUtils.sha256(bytes)) == "d77c12cd04ebb8017d45de42afb451a9c6a1d280549d7fded26bd9c35cfba5fc" else {
+              ByteUtils.hex(ByteUtils.sha256(bytes)) == "c6831ab265a0cb76dacfa3b7041e9ea0f706490106a74e12f39058671cc14fe3" else {
             throw NSError(domain: "MedusaV5", code: 1, userInfo: [NSLocalizedDescriptionKey: "Player signing data integrity check failed"])
         }
         lock.lock()

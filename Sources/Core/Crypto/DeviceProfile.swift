@@ -26,9 +26,9 @@ enum DeviceProfile {
     static let region = "CN"
     static let buildId = "BP2A.250605.031.A3"
 
-    static let versionCode = "73532"
-    static let versionCodeNum = 73532
-    static let versionName = "7.3.5.32"
+    static let versionCode = "74332"
+    static let versionCodeNum = 74332
+    static let versionName = "7.4.3.32"
 
     static let fallbackVersionCode = "71332"
     static let fallbackVersionName = "7.1.3.32"
@@ -38,7 +38,7 @@ enum DeviceProfile {
     static let uaWebView = "Mozilla/5.0 (Linux; Android \(osVersion); \(model) Build/\(buildId); wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.6478.186 Mobile Safari/537.36"
 
     static func userAgent(_ versionCode: String) -> String {
-        "\(packageName)/\(versionCode) (Linux; U; Android \(osVersion); \(locale); \(model); Build/\(buildId); Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
+        "\(packageName)/\(versionCode) (Linux; U; Android \(osVersion); \(locale); \(model); Build/\(buildId); Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)"
     }
 
     static func commonQuery(
