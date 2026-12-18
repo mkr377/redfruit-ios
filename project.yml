@@ -27,6 +27,8 @@ targets:
       properties:
         CFBundleDisplayName: 红果短剧
         CFBundleDevelopmentRegion: zh_CN
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSRequiresIPhoneOS: true
         UILaunchStoryboardName: LaunchScreen
         UILaunchScreen: {}
